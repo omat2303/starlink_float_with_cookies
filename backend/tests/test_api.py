@@ -224,6 +224,56 @@ def test_auto_sync_actualiza_ultima_sincronizacion(seeded_client, monkeypatch):
     assert body["accounts"] == 1
 
 
+def test_auto_sync_no_choca_con_el_sync_manual(seeded_client, monkeypatch):
+    """El loop sincroniza al arrancar; si el botón se pulsaba a la vez, SQLite
+    devolvía 409 "database is locked" y parecía una cookie vencida."""
+    llamadas = []
+
+    async def _sync(*args, **kwargs):
+        llamadas.append(1)
+        return {"accounts": 1, "antennas": 1, "errors": 0}
+
+    async def _sleep(seconds):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("main.SessionLocal", seeded_client.test_session)
+    monkeypatch.setattr("main.session_store.load", lambda *a, **k: {"a": "b"})
+    monkeypatch.setattr("main.PortalClient", _FakePortal)
+    monkeypatch.setattr("main.sync_once", _sync)
+    monkeypatch.setattr("main.asyncio.sleep", _sleep)
+    monkeypatch.setattr("main._sync_running", True)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(main.auto_sync_loop())
+
+    assert llamadas == []  # el sync manual ya está corriendo: el loop no toca la DB
+    assert main._sync_running is True  # y no libera la guarda ajena
+
+
+def test_auto_sync_marca_la_guarda_mientras_corre(seeded_client, monkeypatch):
+    """Así el botón recibe un 409 honesto en vez de chocar en SQLite."""
+    vistos = []
+
+    async def _sync(*args, **kwargs):
+        vistos.append(main._sync_running)
+        return {"accounts": 1, "antennas": 1, "errors": 0}
+
+    async def _sleep(seconds):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("main.SessionLocal", seeded_client.test_session)
+    monkeypatch.setattr("main.session_store.load", lambda *a, **k: {"a": "b"})
+    monkeypatch.setattr("main.PortalClient", _FakePortal)
+    monkeypatch.setattr("main.sync_once", _sync)
+    monkeypatch.setattr("main.asyncio.sleep", _sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(main.auto_sync_loop())
+
+    assert vistos == [True]
+    assert main._sync_running is False  # el finally la libera
+
+
 def test_antenna_transferable_after_90_days(seeded_client):
     body = seeded_client.get("/api/v1/clientes").json()
     antennas = [t for a in body[0]["accounts"] for t in a["antennas"]]

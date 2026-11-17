@@ -9,6 +9,7 @@ Todavía no hay una instancia desplegada: ver [docs/deployment](docs/deployment/
 
 ### Corregido
 
+- *Sincronizar ahora* fallaba con `409 database is locked` (y en el navegador se veía como `API Error: {}`) si se pulsaba en el primer minuto y medio de vida del backend: `auto_sync_loop()` sincroniza al arrancar y no marcaba la guarda `_sync_running`, así que el botón entraba en paralelo. Ahora el loop usa la misma guarda y el botón recibe *Ya hay una sincronización en curso* sólo cuando de verdad hay una. El log del interceptor del frontend imprime el `detail` legible en vez del objeto crudo. Detalle en [docs/testing/2026-11-16-sync-guarda-compartida.md](docs/testing/2026-11-16-sync-guarda-compartida.md).
 - El sync automático no actualizaba cada 2 h cuando el primer intento fallaba: dormía 2 h *después de cualquier* intento, así que un DNS caído al despertar la máquina dejaba el panel viejo media mañana. Ahora reintenta a los 5 min. Y cada sync automático escribe `SyncState`, así que *Última sincronización* ya no muestra sólo los syncs manuales. Detalle en [docs/testing/2026-10-31-auto-sync-2h.md](docs/testing/2026-10-31-auto-sync-2h.md).
 
 ### Seguridad

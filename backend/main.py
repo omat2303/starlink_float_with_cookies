@@ -35,6 +35,11 @@ logger = logging.getLogger(__name__)
 SYNC_INTERVAL_SECONDS = 7200  # 2 h, igual que worker
 SYNC_RETRY_SECONDS = 300  # 5 min: al despertar la máquina la red/DNS tarda en volver
 
+# Dos syncs a la vez chocan en SQLite ("database is locked"). La marcan el botón
+# (POST /sync) y el loop automático: si no, el sync de arranque del loop hacía
+# fallar el botón con un 409 que parecía una cookie vencida.
+_sync_running = False
+
 
 def _save_sync_state(db: Session, stats: dict) -> None:
     """Marca la última sincronización (la lee la barra de estado del panel)."""
@@ -57,6 +62,7 @@ async def auto_sync_loop() -> None:
     ``POST /sync`` escribía ``SyncState``: los syncs automáticos no se veían en
     "última sincronización". Ver docs/testing/2026-10-31-auto-sync-2h.md.
     """
+    global _sync_running
     while True:
         delay = SYNC_INTERVAL_SECONDS
         db = SessionLocal()
@@ -65,13 +71,18 @@ async def auto_sync_loop() -> None:
             if not cookies:
                 logger.info("sync automático: sin sesión guardada")
                 delay = SYNC_RETRY_SECONDS
+            elif _sync_running:
+                # Un sync manual está corriendo y va a dejar los datos frescos.
+                logger.info("sync automático: hay uno en curso, se omite")
             else:
                 client = PortalClient(cookies)
+                _sync_running = True
                 try:
                     stats = await sync_once(client, db)
                     _save_sync_state(db, stats)
                     logger.info("sync automático: %s", stats)
                 finally:
+                    _sync_running = False
                     await client.aclose()
         except Exception:  # noqa: BLE001 - el loop nunca debe morir
             logger.exception("sync automático falló; reintento en %d min", SYNC_RETRY_SECONDS // 60)
@@ -402,12 +413,8 @@ def _reconcile_accounts(db: Session, live: set[str]) -> None:
     db.commit()
 
 
-# Dos syncs a la vez chocan en SQLite ("database is locked"): el reintento del
-# panel mientras el anterior seguía corriendo devolvía 500.
-# shortcut: sólo cubre POST /sync; el loop de worker.py (cada 2 h) no lo consulta.
-_sync_running = False
-
-
+# Esta guarda se comparte con `auto_sync_loop`: los dos caminos se turnan en vez
+# de chocar en SQLite. `worker.start_sync_loop` no la usa, pero ya nadie lo arranca.
 @app.post("/api/v1/sync")
 async def trigger_sync(db: Session = Depends(get_db)):
     """Sincroniza ahora mismo contra el portal (requiere sesión guardada)."""
