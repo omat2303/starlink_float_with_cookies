@@ -24,7 +24,7 @@ from database import Base, SessionLocal, engine, ensure_schema, get_db
 from models import Account, Antenna, Gestion, SyncState
 from panel_auth import router as panel_router
 from portal_client import PortalClient, SessionExpired
-from worker import sync_once
+from worker import refresh_connection as refresh_connection_sync, sync_once
 
 logging.basicConfig(
     level=logging.INFO,
@@ -146,6 +146,7 @@ class AntennaOut(BaseModel):
     is_offline: bool | None = None
     network_status: int | None = None
     last_disconnected: datetime | None = None
+    last_telemetry_at: datetime | None = None
 
 
 class AccountOut(BaseModel):
@@ -207,6 +208,15 @@ class BalanceRefreshOut(BaseModel):
     balance_error: str | None
 
 
+class ConnectionStatsOut(BaseModel):
+    accounts: int
+    antennas: int
+    online: int
+    offline: int
+    unknown: int
+    errors: int
+
+
 class SyncStatusOut(BaseModel):
     has_session: bool
     last_sync: datetime | None
@@ -221,6 +231,11 @@ class SyncStatusOut(BaseModel):
 def _lowest_due(accounts: list[Account]) -> datetime | None:
     dates = [a.next_due_date for a in accounts if a.next_due_date is not None]
     return min(dates) if dates else None
+
+
+def _is_ve_usd(account: Account) -> bool:
+    """La cobranza que se muestra es sólo Venezuela en dólares."""
+    return account.region_code == "VE" and (account.currency_code or "").upper() == "USD"
 
 
 STALE_HOURS = 3
@@ -283,6 +298,7 @@ def _to_antenna_out(antenna: Antenna, now: datetime) -> AntennaOut:
         is_offline=antenna.is_offline,
         network_status=antenna.network_status,
         last_disconnected=antenna.last_disconnected,
+        last_telemetry_at=antenna.last_telemetry_at,
     )
 
 
@@ -376,9 +392,10 @@ def summary(db: Session = Depends(get_db)):
         if a.balance_due is None or a.balance_error is not None or _balance_is_stale(
             a.balance_synced_at, now
         ):
-            revisar += 1
-        if a.balance_due is not None and a.balance_due > 0 and a.currency_code:
-            por_cobrar[a.currency_code] = por_cobrar.get(a.currency_code, 0.0) + a.balance_due
+            if _is_ve_usd(a):
+                revisar += 1
+        if _is_ve_usd(a) and a.balance_due is not None and a.balance_due > 0:
+            por_cobrar["USD"] = por_cobrar.get("USD", 0.0) + a.balance_due
     return SummaryOut(
         clientes=len({a.client_name for a in accounts}),
         cuentas=len(accounts),
@@ -438,6 +455,22 @@ async def refresh_balance(account_number: str, db: Session = Depends(get_db)):
         balance_synced_at=account.balance_synced_at,
         balance_error=account.balance_error,
     )
+
+
+@app.post("/api/v1/refresh-connection", response_model=ConnectionStatsOut)
+async def refresh_connection_endpoint(db: Session = Depends(get_db)):
+    """Consulta la telemetría de todas las cuentas y actualiza la conexión."""
+    cookies = session_store.load()
+    if not cookies:
+        raise HTTPException(409, "No hay sesión de Starlink guardada")
+    client = PortalClient(cookies)
+    try:
+        stats = await refresh_connection_sync(client, db)
+    except SessionExpired:
+        raise HTTPException(409, "Sesión vencida: vuelve a traer la cookie")
+    finally:
+        await client.aclose()
+    return stats
 
 
 class GestionIn(BaseModel):

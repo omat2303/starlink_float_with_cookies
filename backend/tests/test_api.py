@@ -318,11 +318,9 @@ def test_clientes_incluye_corte_y_metadatos_de_saldo(seeded_client):
 
 
 def test_resumen_separa_por_cobrar_por_moneda(seeded_client):
+    """La cobranza es sólo Venezuela en USD; UYU no entra al total."""
     data = seeded_client.get("/api/v1/resumen").json()
-    assert data["por_cobrar"] == [
-        {"currency": "USD", "amount": 50.0},
-        {"currency": "UYU", "amount": 1000.0},
-    ]
+    assert data["por_cobrar"] == [{"currency": "USD", "amount": 50.0}]
     assert data["revisar"] == 0
 
 

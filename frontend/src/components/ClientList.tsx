@@ -10,6 +10,7 @@ import {
   forecast100,
   hasUnknownBalance,
   isUnlimited,
+  isVeUsd,
   serviceState,
 } from '@/lib/consumo';
 import Donut from './Donut';
@@ -57,16 +58,25 @@ const isSuspended = (c: Client) =>
 const isPaused = (c: Client) =>
   c.accounts.some((a) => a.antennas.some((t) => t.is_standby));
 
-const corte72h = (c: Client) => {
-  if (!c.cutoff_date) return false;
-  const d = daysUntilDate(c.cutoff_date);
-  return d >= 0 && d <= 3;
+const corte72h = (c: Client) =>
+  c.accounts.some((a) => {
+    if (!isVeUsd(a) || !a.cutoff_date) return false;
+    const d = daysUntilDate(a.cutoff_date);
+    return d >= 0 && d <= 3;
+  });
+
+const veCutoff = (c: Client) => {
+  const dates = c.accounts
+    .filter((a) => isVeUsd(a) && a.cutoff_date)
+    .map((a) => a.cutoff_date as string)
+    .sort();
+  return dates[0] ?? null;
 };
 
 const owedByCurrency = (c: Client) => {
   const map = new Map<string, number>();
   for (const a of c.accounts) {
-    if ((a.balance_due ?? 0) > 0) {
+    if (isVeUsd(a) && (a.balance_due ?? 0) > 0) {
       const k = a.currency_code ?? '—';
       map.set(k, (map.get(k) ?? 0) + (a.balance_due ?? 0));
     }
@@ -104,7 +114,7 @@ const countriesOf = (c: Client) =>
 export default function ClientList({ clients }: { clients: Client[] }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('todas');
-  const [country, setCountry] = useState('todos');
+  const [country, setCountry] = useState('VE');
   const [kind, setKind] = useState<Kind>('todos');
   const needle = query.trim().toLowerCase();
 
@@ -243,6 +253,7 @@ function ClientBlock({ client }: { client: Client }) {
     new Set(client.accounts.map((a) => a.region_code).filter(Boolean) as string[])
   );
   const g = client.gestion;
+  const cutoff = veCutoff(client);
 
   return (
     <section className="card">
@@ -271,7 +282,7 @@ function ClientBlock({ client }: { client: Client }) {
         {client.currencies.length > 0 && (
           <span className="text-xs text-gray-500">Monedas: {client.currencies.join(' / ')}</span>
         )}
-        {client.cutoff_date && (
+        {cutoff && (
           <span
             className={`text-xs ${
               (debtState(client) === 'debe' && corte72h(client))
@@ -281,7 +292,7 @@ function ClientBlock({ client }: { client: Client }) {
                   : 'text-gray-500'
             }`}
           >
-            {corteLabel(client.cutoff_date)}
+            {corteLabel(cutoff)}
           </span>
         )}
       </div>
@@ -293,7 +304,7 @@ function ClientBlock({ client }: { client: Client }) {
               <span className="font-mono text-gray-300">{a.account_number}</span>
               {a.account_name !== client.client_name && <span>({a.account_name})</span>}
               {a.is_billing_suspended && <span className="text-red-400">Pago pendiente</span>}
-              {a.cutoff_date && (
+              {isVeUsd(a) && a.cutoff_date && (
                 <span
                   className={
                     (a.balance_due ?? 0) > 0
@@ -306,13 +317,19 @@ function ClientBlock({ client }: { client: Client }) {
                   {corteLabel(a.cutoff_date)}
                 </span>
               )}
-              {hasUnknownBalance(a) ? (
+              {isVeUsd(a) && hasUnknownBalance(a) ? (
                 <span className="text-amber-400" title={a.balance_error ?? undefined}>
                   Saldo: sin dato
                 </span>
               ) : (
-                <span className={(a.balance_due ?? 0) > 0 ? 'text-red-400' : 'text-gray-400'}>
-                  Saldo: {money(a.balance_due ?? 0)} {a.currency_code ?? ''}
+                <span
+                  className={
+                    isVeUsd(a) && (a.balance_due ?? 0) > 0
+                      ? 'text-red-400'
+                      : 'text-gray-400'
+                  }
+                >
+                  Saldo: {a.balance_due == null ? '—' : `${money(a.balance_due)} ${a.currency_code ?? ''}`}
                 </span>
               )}
               <span className="text-gray-500">{freshness(a.balance_synced_at)}</span>

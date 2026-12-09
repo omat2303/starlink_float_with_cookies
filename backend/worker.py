@@ -45,6 +45,9 @@ async def sync_once(client, db: Session) -> dict:
     ceros_en_lote: list[tuple[Account, float, datetime | None]] = []
 
     for acc_data in await client.accounts():
+        reset = getattr(client, "reset", None)
+        if reset is not None:
+            await reset()  # jar limpio: el scope de la cuenta no se arrastra
         number = acc_data["account_number"]
         alias = db.query(ClientAlias).filter(ClientAlias.account_number == number).first()
         account = db.query(Account).filter(Account.account_number == number).first()
@@ -141,6 +144,7 @@ async def sync_once(client, db: Session) -> dict:
 
                 antenna.account_id = account.id
                 antenna.service_line_number = line["service_line_number"]
+                antenna.user_terminal_id = terminal.get("user_terminal_id")
                 antenna.nickname = line.get("nickname")
                 antenna.model = kit_model(kit)
                 antenna.plan = line.get("plan")
@@ -183,6 +187,7 @@ async def sync_once(client, db: Session) -> dict:
         # Commit por cuenta: sin esto el sync mantiene el lock de SQLite minutos y
         # bloquea cualquier edición (nombre propio, gestión) desde el panel.
         db.commit()
+        await asyncio.sleep(0.6)  # pausa: el portal corta si se piden 69 seguidas
 
     db.commit()  # por si la última cuenta salteó el commit (fallo de service-lines)
 
@@ -197,6 +202,53 @@ async def sync_once(client, db: Session) -> dict:
             stats["errors"] += 1
         db.commit()
 
+    return stats
+
+
+CONNECTION_ONLINE_MINUTES = 15
+CONNECTION_OFFLINE_MINUTES = 60
+
+
+async def refresh_connection(client, db: Session) -> dict:
+    """Lee la telemetría de cada cuenta y marca la última vez que el equipo reportó."""
+    stats = {
+        "accounts": 0,
+        "antennas": 0,
+        "online": 0,
+        "offline": 0,
+        "unknown": 0,
+        "errors": 0,
+    }
+    now = datetime.now(timezone.utc)
+    for account in db.query(Account).filter(Account.hidden_at.is_(None)).all():
+        reset = getattr(client, "reset", None)
+        if reset is not None:
+            await reset()
+        try:
+            seen = await client.telemetry(account.account_number)
+        except Exception as exc:  # noqa: BLE001 - una cuenta mala no para el resto
+            logger.warning("telemetría %s falló: %s", account.account_number, exc)
+            stats["errors"] += 1
+            continue
+
+        for antenna in account.antennas:
+            uid = antenna.user_terminal_id
+            ts = seen.get(uid) if uid else None
+            antenna.last_telemetry_at = ts
+            stats["antennas"] += 1
+            if ts is None:
+                stats["unknown"] += 1
+                continue
+            minutes = (now - ts).total_seconds() / 60
+            if minutes <= CONNECTION_ONLINE_MINUTES:
+                stats["online"] += 1
+            elif minutes >= CONNECTION_OFFLINE_MINUTES:
+                stats["offline"] += 1
+            else:
+                stats["unknown"] += 1
+        db.commit()
+        stats["accounts"] += 1
+        await asyncio.sleep(1.0)  # pausa: el portal corta si se piden 69 seguidas
     return stats
 
 

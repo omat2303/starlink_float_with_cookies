@@ -31,6 +31,7 @@ export interface AntennaOut {
   is_offline: boolean | null;
   network_status: number | null;
   last_disconnected: string | null;
+  last_telemetry_at: string | null;
 }
 
 export interface AccountOut {
@@ -85,6 +86,15 @@ export interface BalanceRefresh {
   currency_code: string | null;
   balance_synced_at: string | null;
   balance_error: string | null;
+}
+
+export interface ConnectionStats {
+  accounts: number;
+  antennas: number;
+  online: number;
+  offline: number;
+  unknown: number;
+  errors: number;
 }
 
 export interface SyncStatus {
@@ -172,6 +182,13 @@ export const api = {
       null,
       { timeout: 20000 }
     );
+    return data;
+  },
+
+  refreshConnection: async (): Promise<ConnectionStats> => {
+    const { data } = await client.post<ConnectionStats>('/refresh-connection', null, {
+      timeout: 0,
+    });
     return data;
   },
 

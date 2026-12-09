@@ -16,18 +16,34 @@ export const daysUntilDate = (iso: string) => {
 export const hasUnknownBalance = (a: AccountOut) =>
   a.balance_due == null || a.balance_stale || a.balance_error != null;
 
+// La cobranza es sólo Venezuela en dólares; el resto no entra en los totales.
+export const isVeUsd = (a: AccountOut) =>
+  a.region_code === 'VE' && (a.currency_code ?? '').toUpperCase() === 'USD';
+
 export type DebtState = 'debe' | 'aldia' | 'revisar';
 
 export const debtState = (c: Client): DebtState => {
-  if (c.accounts.some((a) => (a.balance_due ?? 0) > 0)) return 'debe';
-  if (c.accounts.some(hasUnknownBalance)) return 'revisar';
+  const ve = c.accounts.filter(isVeUsd);
+  if (ve.some((a) => (a.balance_due ?? 0) > 0)) return 'debe';
+  if (ve.some(hasUnknownBalance)) return 'revisar';
   return 'aldia';
 };
 
-// Conexión ≠ servicio: `active` es sólo "registrada en la cuenta".
+// Conexión real: telemetría del equipo; `active` sólo es "registrada".
 export type ConnectionState = 'online' | 'offline' | 'unknown';
-export const connectionState = (a: { is_offline?: boolean | null }): ConnectionState =>
-  a.is_offline === false ? 'online' : a.is_offline === true ? 'offline' : 'unknown';
+export const connectionState = (a: {
+  is_offline?: boolean | null;
+  last_telemetry_at?: string | null;
+}): ConnectionState => {
+  if (a.is_offline === false) return 'online';
+  if (a.is_offline === true) return 'offline';
+  if (a.last_telemetry_at) {
+    const minutes = (Date.now() - new Date(a.last_telemetry_at).getTime()) / 60_000;
+    if (minutes <= 15) return 'online';
+    if (minutes >= 60) return 'offline';
+  }
+  return 'unknown';
+};
 
 export type ServiceState = 'active' | 'paused' | 'suspended';
 export const serviceState = (a: {

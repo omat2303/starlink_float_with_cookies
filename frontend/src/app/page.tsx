@@ -1,7 +1,7 @@
 import { api, type Client, type Summary } from '@/lib/api';
 import ClientList from '@/components/ClientList';
 import Donut from '@/components/Donut';
-import { cyclePct, daysUntilDate, debtState, gb } from '@/lib/consumo';
+import { cyclePct, daysUntilDate, debtState, gb, isVeUsd } from '@/lib/consumo';
 
 // Datos en vivo: sin esto Next intenta prerenderizar el panel en el build.
 export const dynamic = 'force-dynamic';
@@ -28,16 +28,21 @@ export default async function PanelPage() {
   }
 
   const antennas = clients.flatMap((c) =>
-    c.accounts.flatMap((a) => a.antennas.map((t) => ({ ...t, client: c.client_name })))
+    c.accounts.flatMap((a) =>
+      a.antennas.map((t) => ({ ...t, client: c.client_name, region: a.region_code }))
+    )
   );
   const accounts = clients.flatMap((c) => c.accounts);
+  const veAccounts = accounts.filter(isVeUsd);
+  const veClients = clients.filter((c) => c.accounts.some(isVeUsd)).length;
+  const veSuspended = veAccounts.filter((a) => a.is_billing_suspended).length;
   const owe = clients.filter((c) => debtState(c) === 'debe').length;
   const aldia = clients.filter((c) => debtState(c) === 'aldia').length;
   const revisar = clients.filter((c) => debtState(c) === 'revisar').length;
-  const accountsWithDebt = accounts.filter((a) => (a.balance_due ?? 0) > 0).length;
+  const accountsWithDebt = veAccounts.filter((a) => (a.balance_due ?? 0) > 0).length;
   const pct = (n: number, total: number) => (total === 0 ? 0 : Math.round((n / total) * 100));
 
-  // Histograma real: cuántas cuentas cortan cada uno de los próximos 7 días.
+  // Histograma real: cuántas cuentas de Venezuela cortan cada uno de los próximos 7 días.
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const days = Array.from({ length: 7 }, (_, i) => {
@@ -47,22 +52,25 @@ export default async function PanelPage() {
   });
   const buckets = days.map((d) => ({
     d,
-    n: accounts.filter((a) => a.cutoff_date && dayKey(new Date(a.cutoff_date)) === dayKey(d)).length,
+    n: veAccounts.filter((a) => a.cutoff_date && dayKey(new Date(a.cutoff_date)) === dayKey(d)).length,
   }));
-  const cortes7d = accounts.filter(
+  const cortes7d = veAccounts.filter(
     (a) => a.cutoff_date && daysUntilDate(a.cutoff_date) >= 0 && daysUntilDate(a.cutoff_date) <= 7
   ).length;
-  const cortes72h = accounts.filter(
+  const cortes72h = veAccounts.filter(
     (a) => a.cutoff_date && daysUntilDate(a.cutoff_date) >= 0 && daysUntilDate(a.cutoff_date) <= 3
   ).length;
   const maxBucket = Math.max(1, ...buckets.map((b) => b.n));
 
   // Ilimitados quedan fuera del ranking: su % no existe.
   const topConsumo = antennas
+    .filter((t) => t.region === 'VE')
     .map((t) => ({ ...t, pct: cyclePct(t.data_cycle_gb, t.data_limit_gb) }))
     .filter((t) => t.pct != null)
     .sort((a, b) => (b.pct ?? 0) - (a.pct ?? 0))
     .slice(0, 5);
+
+  const usd = summary?.por_cobrar.find((c) => c.currency === 'USD');
 
   return (
     <>
@@ -70,39 +78,30 @@ export default async function PanelPage() {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
           <Kpi
             label="Clientes"
-            value={summary.clientes}
+            value={veClients}
             detail={`${owe} deben · ${revisar} revisar · ${aldia} al día`}
-            ratio={pct(aldia, summary.clientes)}
+            ratio={pct(aldia, veClients)}
             tone="emerald"
           />
           <Kpi
             label="Por cobrar"
-            value={
-              summary.por_cobrar[0]
-                ? `${summary.por_cobrar[0].currency} ${summary.por_cobrar[0].amount.toLocaleString('es-ES')}`
-                : '—'
-            }
-            detail={
-              summary.por_cobrar
-                .slice(1)
-                .map((c) => `${c.currency} ${c.amount.toLocaleString('es-ES')}`)
-                .join(' · ') || `${accountsWithDebt} cuentas con saldo`
-            }
-            ratio={pct(accountsWithDebt, summary.cuentas)}
+            value={usd ? `US$ ${usd.amount.toLocaleString('es-ES')}` : '—'}
+            detail={`${accountsWithDebt} cuentas · solo Venezuela`}
+            ratio={pct(accountsWithDebt, veAccounts.length)}
             tone="red"
           />
           <Kpi
             label="Suspendidas"
-            value={summary.suspendidas}
-            detail={`${pct(summary.suspendidas, summary.antenas)}% de las antenas`}
-            ratio={pct(summary.suspendidas, summary.antenas)}
+            value={veSuspended}
+            detail={`${pct(veSuspended, veAccounts.length)}% de las cuentas VE`}
+            ratio={pct(veSuspended, veAccounts.length)}
             tone="red"
           />
           <Kpi
             label="Cortes (7d)"
             value={cortes7d}
             detail={`${cortes72h} en menos de 72 h`}
-            ratio={pct(cortes7d, summary.cuentas)}
+            ratio={pct(cortes7d, veAccounts.length)}
             tone="amber"
           />
         </div>

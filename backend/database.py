@@ -59,6 +59,8 @@ def ensure_schema() -> None:
             "is_offline": "BOOLEAN",
             "network_status": "INTEGER",
             "last_disconnected": "DATETIME",
+            "user_terminal_id": "VARCHAR(100)",
+            "last_telemetry_at": "DATETIME",
         },
     }
     inspector = inspect(engine)

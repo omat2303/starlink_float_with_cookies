@@ -57,6 +57,7 @@ def parse_service_lines(payload: Any) -> list[dict]:
         terminals = [
             {
                 "kit_number": t.get("serialNumber"),
+                "user_terminal_id": t.get("userTerminalId"),
                 "active": bool(t.get("active")),
                 "last_connected": t.get("lastConnected"),
                 "is_offline": t.get("isOffline"),
