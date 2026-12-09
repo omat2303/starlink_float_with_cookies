@@ -78,9 +78,20 @@ export default function SessionBar() {
 
   return (
     <div className="flex items-center gap-3">
-      <span className="text-xs text-gray-400">
+      <span
+        className={`text-xs ${
+          status.last_sync &&
+          Date.now() - new Date(status.last_sync).getTime() < 3 * 3_600_000
+            ? 'text-gray-400'
+            : 'text-amber-400'
+        }`}
+      >
         {status.last_sync ? (
-          <>Última sincronización: {new Date(status.last_sync).toLocaleString('es-ES')}</>
+          <>
+            Última sincronización: {new Date(status.last_sync).toLocaleString('es-ES')}
+            {Date.now() - new Date(status.last_sync).getTime() >= 3 * 3_600_000 &&
+              ' · datos viejos'}
+          </>
         ) : (
           <span className="text-red-400">sin sincronizar</span>
         )}

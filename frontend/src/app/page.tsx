@@ -1,7 +1,7 @@
 import { api, type Client, type Summary } from '@/lib/api';
 import ClientList from '@/components/ClientList';
 import Donut from '@/components/Donut';
-import { cyclePct, gb } from '@/lib/consumo';
+import { cyclePct, daysUntilDate, debtState, gb } from '@/lib/consumo';
 
 // Datos en vivo: sin esto Next intenta prerenderizar el panel en el build.
 export const dynamic = 'force-dynamic';
@@ -30,11 +30,14 @@ export default async function PanelPage() {
   const antennas = clients.flatMap((c) =>
     c.accounts.flatMap((a) => a.antennas.map((t) => ({ ...t, client: c.client_name })))
   );
-  const on = antennas.filter((t) => t.active).length;
-  const owe = clients.filter((c) => c.accounts.some((a) => (a.balance_due ?? 0) > 0)).length;
+  const accounts = clients.flatMap((c) => c.accounts);
+  const owe = clients.filter((c) => debtState(c) === 'debe').length;
+  const aldia = clients.filter((c) => debtState(c) === 'aldia').length;
+  const revisar = clients.filter((c) => debtState(c) === 'revisar').length;
+  const accountsWithDebt = accounts.filter((a) => (a.balance_due ?? 0) > 0).length;
   const pct = (n: number, total: number) => (total === 0 ? 0 : Math.round((n / total) * 100));
 
-  // Histograma real: cuántos clientes vencen cada uno de los próximos 7 días.
+  // Histograma real: cuántas cuentas cortan cada uno de los próximos 7 días.
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const days = Array.from({ length: 7 }, (_, i) => {
@@ -44,8 +47,14 @@ export default async function PanelPage() {
   });
   const buckets = days.map((d) => ({
     d,
-    n: clients.filter((c) => c.next_due_date && dayKey(new Date(c.next_due_date)) === dayKey(d)).length,
+    n: accounts.filter((a) => a.cutoff_date && dayKey(new Date(a.cutoff_date)) === dayKey(d)).length,
   }));
+  const cortes7d = accounts.filter(
+    (a) => a.cutoff_date && daysUntilDate(a.cutoff_date) >= 0 && daysUntilDate(a.cutoff_date) <= 7
+  ).length;
+  const cortes72h = accounts.filter(
+    (a) => a.cutoff_date && daysUntilDate(a.cutoff_date) >= 0 && daysUntilDate(a.cutoff_date) <= 3
+  ).length;
   const maxBucket = Math.max(1, ...buckets.map((b) => b.n));
 
   // Ilimitados quedan fuera del ranking: su % no existe.
@@ -62,16 +71,25 @@ export default async function PanelPage() {
           <Kpi
             label="Clientes"
             value={summary.clientes}
-            detail={`${owe} deben · ${summary.clientes - owe} al día`}
-            ratio={pct(summary.clientes - owe, summary.clientes)}
+            detail={`${owe} deben · ${revisar} revisar · ${aldia} al día`}
+            ratio={pct(aldia, summary.clientes)}
             tone="emerald"
           />
           <Kpi
-            label="Antenas"
-            value={summary.antenas}
-            detail={`${on} encendidas · ${summary.antenas - on} apagadas`}
-            ratio={pct(on, summary.antenas)}
-            tone="indigo"
+            label="Por cobrar"
+            value={
+              summary.por_cobrar[0]
+                ? `${summary.por_cobrar[0].currency} ${summary.por_cobrar[0].amount.toLocaleString('es-ES')}`
+                : '—'
+            }
+            detail={
+              summary.por_cobrar
+                .slice(1)
+                .map((c) => `${c.currency} ${c.amount.toLocaleString('es-ES')}`)
+                .join(' · ') || `${accountsWithDebt} cuentas con saldo`
+            }
+            ratio={pct(accountsWithDebt, summary.cuentas)}
+            tone="red"
           />
           <Kpi
             label="Suspendidas"
@@ -81,10 +99,10 @@ export default async function PanelPage() {
             tone="red"
           />
           <Kpi
-            label="Por vencer (7d)"
-            value={summary.por_vencer}
-            detail={`${summary.por_vencer_72h ?? 0} en menos de 72 h`}
-            ratio={pct(summary.por_vencer, summary.clientes)}
+            label="Cortes (7d)"
+            value={cortes7d}
+            detail={`${cortes72h} en menos de 72 h`}
+            ratio={pct(cortes7d, summary.cuentas)}
             tone="amber"
           />
         </div>
@@ -93,9 +111,9 @@ export default async function PanelPage() {
       <div className="card mb-6">
         <div className="flex items-baseline justify-between mb-4">
           <p className="text-xs font-medium text-zinc-500 uppercase tracking-wider">
-            Vencimientos próximos 7 días
+            Cortes próximos 7 días
           </p>
-          <p className="text-xs text-zinc-500">{buckets.reduce((n, b) => n + b.n, 0)} clientes</p>
+          <p className="text-xs text-zinc-500">{buckets.reduce((n, b) => n + b.n, 0)} cuentas</p>
         </div>
         <div className="flex items-end gap-2 h-24">
           {buckets.map((b, i) => (
@@ -164,7 +182,7 @@ function Kpi({
   tone,
 }: {
   label: string;
-  value: number;
+  value: number | string;
   detail: string;
   ratio: number;
   tone: keyof typeof tones;

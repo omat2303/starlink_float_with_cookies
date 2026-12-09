@@ -1,8 +1,17 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { api, type AntennaOut, type Client } from '@/lib/api';
-import { isUnlimited } from '@/lib/consumo';
+import {
+  connectionState,
+  daysUntilDate,
+  debtState,
+  forecast100,
+  hasUnknownBalance,
+  isUnlimited,
+  serviceState,
+} from '@/lib/consumo';
 import Donut from './Donut';
 
 const gb = (value: number | null) => (value == null ? '—' : `${value.toFixed(1)} GB`);
@@ -16,10 +25,30 @@ const money = (n: number) =>
 const daysSince = (iso: string) =>
   Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
 
-const hoursUntil = (iso: string) =>
-  (new Date(iso).getTime() - Date.now()) / 3_600_000;
+const corteLabel = (iso: string) => {
+  const d = daysUntilDate(iso);
+  const date = fmtDate(iso);
+  if (d === 0) return `Corte ${date} · hoy`;
+  if (d === 1) return `Corte ${date} · mañana`;
+  if (d > 1) return `Corte ${date} · en ${d} días`;
+  return `Corte ${date} · hace ${Math.abs(d)} día(s)`;
+};
 
-type Filter = 'todas' | 'deben' | 'aldia' | 'suspendidas' | 'pausadas' | 'vencen';
+const freshness = (iso: string | null) => {
+  if (!iso) return 'sin actualizar';
+  const h = (Date.now() - new Date(iso).getTime()) / 3_600_000;
+  if (h < 1) return `actualizado hace ${Math.max(1, Math.round(h * 60))} min`;
+  return `actualizado hace ${Math.round(h)} h`;
+};
+
+type Filter =
+  | 'todas'
+  | 'deben'
+  | 'aldia'
+  | 'revisar'
+  | 'suspendidas'
+  | 'pausadas'
+  | 'corte';
 
 // Suspendida = pago/suscripción suspendida. Pausada (standby) es otro estado.
 const isSuspended = (c: Client) =>
@@ -28,14 +57,28 @@ const isSuspended = (c: Client) =>
 const isPaused = (c: Client) =>
   c.accounts.some((a) => a.antennas.some((t) => t.is_standby));
 
-const vencen72h = (c: Client) =>
-  c.next_due_date != null && hoursUntil(c.next_due_date) <= 72 && hoursUntil(c.next_due_date) >= 0;
+const corte72h = (c: Client) => {
+  if (!c.cutoff_date) return false;
+  const d = daysUntilDate(c.cutoff_date);
+  return d >= 0 && d <= 3;
+};
 
-// El saldo es por cuenta, no por antena: el cliente debe si alguna cuenta debe.
-const owes = (c: Client) => c.accounts.some((a) => (a.balance_due ?? 0) > 0);
+const owedByCurrency = (c: Client) => {
+  const map = new Map<string, number>();
+  for (const a of c.accounts) {
+    if ((a.balance_due ?? 0) > 0) {
+      const k = a.currency_code ?? '—';
+      map.set(k, (map.get(k) ?? 0) + (a.balance_due ?? 0));
+    }
+  }
+  return Array.from(map.entries());
+};
 
-// Los que pagan antes van primero; sin fecha de pago, al final.
-const dueKey = (c: Client) => (c.next_due_date ? new Date(c.next_due_date).getTime() : Infinity);
+// Los que cortan antes van primero; sin fecha, al final.
+const dueKey = (c: Client) => {
+  const iso = c.cutoff_date ?? c.next_due_date;
+  return iso ? new Date(iso).getTime() : Infinity;
+};
 
 type Kind = 'todos' | 'residencial' | 'itinerante' | 'mixto' | 'espera';
 
@@ -67,14 +110,17 @@ export default function ClientList({ clients }: { clients: Client[] }) {
 
   const filtered = useMemo(() => {
     let list = clients;
-    if (filter === 'deben') list = list.filter(owes);
-    if (filter === 'aldia') list = list.filter((c) => !owes(c));
+    if (filter === 'deben') list = list.filter((c) => debtState(c) === 'debe');
+    if (filter === 'aldia') list = list.filter((c) => debtState(c) === 'aldia');
+    if (filter === 'revisar') list = list.filter((c) => debtState(c) === 'revisar');
     if (filter === 'suspendidas') list = list.filter(isSuspended);
     if (filter === 'pausadas') list = list.filter(isPaused);
-    if (filter === 'vencen') list = list.filter(vencen72h);
+    if (filter === 'corte') list = list.filter(corte72h);
     if (country !== 'todos') list = list.filter((c) => countriesOf(c).includes(country));
     if (kind !== 'todos') list = list.filter((c) => kindOf(c) === kind);
-    if (filter === 'deben' || filter === 'aldia') list = [...list].sort((a, b) => dueKey(a) - dueKey(b));
+    if (['deben', 'aldia', 'revisar', 'corte'].includes(filter)) {
+      list = [...list].sort((a, b) => dueKey(a) - dueKey(b));
+    }
     if (!needle) return list;
     return list.filter(
       (c) =>
@@ -95,11 +141,12 @@ export default function ClientList({ clients }: { clients: Client[] }) {
 
   const chips: { key: Filter; label: string }[] = [
     { key: 'todas', label: `Todas (${clients.length})` },
-    { key: 'deben', label: `Deben (${clients.filter(owes).length})` },
-    { key: 'aldia', label: `Al día (${clients.filter((c) => !owes(c)).length})` },
+    { key: 'deben', label: `Deben (${clients.filter((c) => debtState(c) === 'debe').length})` },
+    { key: 'aldia', label: `Al día (${clients.filter((c) => debtState(c) === 'aldia').length})` },
+    { key: 'revisar', label: `Revisar (${clients.filter((c) => debtState(c) === 'revisar').length})` },
     { key: 'suspendidas', label: `Suspendidas (${clients.filter(isSuspended).length})` },
     { key: 'pausadas', label: `Pausadas (${clients.filter(isPaused).length})` },
-    { key: 'vencen', label: `Vencen <72h (${clients.filter(vencen72h).length})` },
+    { key: 'corte', label: `Corte <72h (${clients.filter(corte72h).length})` },
   ];
 
   const countryChips = [
@@ -205,7 +252,18 @@ function ClientBlock({ client }: { client: Client }) {
         {isPaused(client) && <span className="badge-degraded">Pausado</span>}
         {!g.is_administered && <span className="badge-degraded">Solo acceso</span>}
         {g.is_paid_by_us && <span className="badge-degraded">Paga Omar</span>}
-        {vencen72h(client) && <span className="badge-offline">Vence &lt;72h</span>}
+        {debtState(client) === 'debe' &&
+          owedByCurrency(client).map(([currency, amount]) => (
+            <span key={currency} className="badge-offline">
+              Debe {money(amount)} {currency}
+            </span>
+          ))}
+        {debtState(client) === 'revisar' && <span className="badge-degraded">Revisar saldo</span>}
+        {corte72h(client) && (
+          <span className={debtState(client) === 'debe' ? 'badge-offline' : 'badge-degraded'}>
+            Corte &lt;72h
+          </span>
+        )}
         <span className="text-xs text-gray-500">{antennas} antena(s)</span>
         {regions.length > 0 && (
           <span className="text-xs text-gray-500">País: {regions.join(' / ')}</span>
@@ -213,9 +271,17 @@ function ClientBlock({ client }: { client: Client }) {
         {client.currencies.length > 0 && (
           <span className="text-xs text-gray-500">Monedas: {client.currencies.join(' / ')}</span>
         )}
-        {client.next_due_date && (
-          <span className="text-xs text-gray-500">
-            Próximo vencimiento: {fmtDate(client.next_due_date)}
+        {client.cutoff_date && (
+          <span
+            className={`text-xs ${
+              (debtState(client) === 'debe' && corte72h(client))
+                ? 'text-red-400'
+                : corte72h(client)
+                  ? 'text-amber-400'
+                  : 'text-gray-500'
+            }`}
+          >
+            {corteLabel(client.cutoff_date)}
           </span>
         )}
       </div>
@@ -227,10 +293,30 @@ function ClientBlock({ client }: { client: Client }) {
               <span className="font-mono text-gray-300">{a.account_number}</span>
               {a.account_name !== client.client_name && <span>({a.account_name})</span>}
               {a.is_billing_suspended && <span className="text-red-400">Pago pendiente</span>}
-              <span>
-                Saldo: {a.balance_due == null ? '—' : `${money(a.balance_due)} ${a.currency_code ?? ''}`}
-              </span>
-              {a.next_due_date && <span>Vence: {fmtDate(a.next_due_date)}</span>}
+              {a.cutoff_date && (
+                <span
+                  className={
+                    (a.balance_due ?? 0) > 0
+                      ? 'text-red-400'
+                      : hasUnknownBalance(a)
+                        ? 'text-amber-400'
+                        : 'text-gray-400'
+                  }
+                >
+                  {corteLabel(a.cutoff_date)}
+                </span>
+              )}
+              {hasUnknownBalance(a) ? (
+                <span className="text-amber-400" title={a.balance_error ?? undefined}>
+                  Saldo: sin dato
+                </span>
+              ) : (
+                <span className={(a.balance_due ?? 0) > 0 ? 'text-red-400' : 'text-gray-400'}>
+                  Saldo: {money(a.balance_due ?? 0)} {a.currency_code ?? ''}
+                </span>
+              )}
+              <span className="text-gray-500">{freshness(a.balance_synced_at)}</span>
+              <VerifyButton accountNumber={a.account_number} />
             </div>
 
             <table className="w-full text-sm">
@@ -241,8 +327,8 @@ function ClientBlock({ client }: { client: Client }) {
                   <th className="text-left py-1 font-medium">Plan</th>
                   <th className="text-right py-1 font-medium">Consumo (total)</th>
                   <th className="text-right py-1 font-medium">Ciclo</th>
-                  <th className="text-left py-1 pl-4 font-medium">Suscripción</th>
-                  <th className="text-left py-1 pl-4 font-medium">Antena</th>
+                  <th className="text-left py-1 pl-4 font-medium">Servicio</th>
+                  <th className="text-left py-1 pl-4 font-medium">Conexión</th>
                 </tr>
               </thead>
               <tbody>
@@ -267,6 +353,12 @@ function ClientBlock({ client }: { client: Client }) {
 function AntennaRow({ antenna }: { antenna: AntennaOut }) {
   const [cyclesOpen, setCyclesOpen] = useState(false);
   const hasCycles = antenna.cycles.length > 0;
+  const forecast = forecast100(
+    antenna.plan,
+    antenna.cycles,
+    antenna.data_cycle_gb,
+    antenna.data_limit_gb
+  );
 
   return (
     <>
@@ -299,6 +391,23 @@ function AntennaRow({ antenna }: { antenna: AntennaOut }) {
               <div className="text-xs text-gray-500">
                 {isUnlimited(antenna.data_limit_gb) ? 'ilimitado' : `de ${gb(antenna.data_limit_gb)}`}
               </div>
+              {forecast && (
+                <div
+                  className={`text-[11px] ${
+                    !forecast.comparable
+                      ? 'text-gray-500'
+                      : forecast.over > 0
+                        ? 'text-amber-400'
+                        : 'text-gray-500'
+                  }`}
+                >
+                  {forecast.comparable
+                    ? `proyecta ~${Math.round(forecast.projected)} GB${
+                        forecast.over > 0 ? ` (+${Math.round(forecast.over)})` : ''
+                      }`
+                    : 'historial no comparable'}
+                </div>
+              )}
               {hasCycles && (
                 <button
                   onClick={() => setCyclesOpen((v) => !v)}
@@ -314,19 +423,35 @@ function AntennaRow({ antenna }: { antenna: AntennaOut }) {
         <td className="py-1.5 pl-4">
           <span
             className={
-              antenna.is_suspended
+              serviceState(antenna) === 'suspended'
                 ? 'badge-offline'
-                : antenna.is_standby
+                : serviceState(antenna) === 'paused'
                   ? 'badge-degraded'
                   : 'badge-online'
             }
           >
-            {antenna.is_suspended ? 'Suspendida' : antenna.is_standby ? 'Pausada' : 'Activa'}
+            {serviceState(antenna) === 'suspended'
+              ? 'Suspendida'
+              : serviceState(antenna) === 'paused'
+                ? 'Pausada'
+                : 'Activa'}
           </span>
         </td>
         <td className="py-1.5 pl-4">
-          <span className={antenna.active ? 'badge-online' : 'badge-offline'}>
-            {antenna.active ? 'Encendida' : 'Apagada'}
+          <span
+            className={
+              connectionState(antenna) === 'offline'
+                ? 'badge-offline'
+                : connectionState(antenna) === 'online'
+                  ? 'badge-online'
+                  : 'badge-degraded'
+            }
+          >
+            {connectionState(antenna) === 'offline'
+              ? 'Apagada'
+              : connectionState(antenna) === 'online'
+                ? 'En línea'
+                : 'Sin dato'}
           </span>
         </td>
       </tr>
@@ -394,5 +519,32 @@ function NameEditor({ antenna }: { antenna: AntennaOut }) {
       {status === 'saved' && <span className="text-xs text-green-400">✓</span>}
       {status === 'error' && <span className="text-xs text-red-400">!</span>}
     </div>
+  );
+}
+
+function VerifyButton({ accountNumber }: { accountNumber: string }) {
+  const router = useRouter();
+  const [state, setState] = useState<'idle' | 'checking' | 'error'>('idle');
+
+  const verify = async () => {
+    setState('checking');
+    try {
+      await api.refreshBalance(accountNumber);
+      router.refresh();
+      setState('idle');
+    } catch {
+      setState('error');
+    }
+  };
+
+  return (
+    <button
+      onClick={verify}
+      disabled={state === 'checking'}
+      className="text-xs text-accent-blue hover:underline disabled:text-gray-600"
+      title="Consultar el saldo de esta cuenta en Starlink"
+    >
+      {state === 'checking' ? 'Verificando…' : state === 'error' ? 'Falló · reintentar' : 'Verificar'}
+    </button>
   );
 }
