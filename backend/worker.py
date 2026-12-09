@@ -49,6 +49,9 @@ async def sync_once(client, db: Session) -> dict:
             account = Account(account_number=number)
             db.add(account)
 
+        old_balance = account.balance_due
+        old_due = account.next_due_date
+
         account.account_name = acc_data.get("account_name") or number
         account.client_name = client_name_for(account.account_name, alias)
         account.region_code = acc_data.get("region")
@@ -57,6 +60,9 @@ async def sync_once(client, db: Session) -> dict:
         account.next_due_date = _parse_dt(acc_data.get("next_due_date"))
         account.status = acc_data.get("status") or "active"
         db.flush()
+        had_antennas = (
+            db.query(Antenna).filter(Antenna.account_id == account.id).count() > 0
+        )
         stats["accounts"] += 1
 
         try:
@@ -66,14 +72,43 @@ async def sync_once(client, db: Session) -> dict:
             stats["errors"] += 1
             lines = []
 
+        # Un service-lines vacío en una cuenta que ya tenía antenas es un sync
+        # parcial (la cookie no quedó scopeada), no una baja real: no se toca el saldo.
+        if not lines and had_antennas:
+            account.balance_error = "service-lines vacío (posible sync parcial)"
+            stats["errors"] += 1
+            db.commit()
+            continue
+
         try:
             balance = await client.balance(number)
-            account.balance_due = balance[0] if balance else None
-            account.balance_synced_at = datetime.now(timezone.utc)
-            account.balance_error = None if balance else "sin datos de saldo"
+            new_balance = balance[0] if balance else None
+            same_due = (
+                old_due is not None
+                and account.next_due_date is not None
+                and old_due.replace(tzinfo=None) == account.next_due_date.replace(tzinfo=None)
+            )
+            # Un 0 con el mismo vencimiento no es un pago: es el portal devolviendo
+            # vacío. Se conserva la deuda conocida y se marca para revisar.
+            sospechoso = new_balance == 0 and (
+                bool(account.is_billing_suspended)
+                or (old_balance is not None and old_balance > 0 and same_due)
+            )
+            if new_balance is None:
+                account.balance_due = old_balance
+                account.balance_error = "sin datos de saldo"
+                stats["errors"] += 1
+            elif sospechoso:
+                account.balance_due = old_balance
+                account.balance_error = "saldo 0 sin confirmar (posible sync parcial)"
+                stats["errors"] += 1
+            else:
+                account.balance_due = new_balance
+                account.balance_synced_at = datetime.now(timezone.utc)
+                account.balance_error = None
         except Exception as exc:  # noqa: BLE001
             logger.warning("saldo %s falló: %s", number, exc)
-            account.balance_due = None
+            account.balance_due = old_balance
             account.balance_error = str(exc)[:200]
             stats["errors"] += 1
 
