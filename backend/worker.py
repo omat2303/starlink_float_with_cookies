@@ -40,6 +40,9 @@ def client_name_for(account_name: str, alias: ClientAlias | None) -> str:
 async def sync_once(client, db: Session) -> dict:
     """Un ciclo: lee todas las cuentas del portal y hace upsert en la DB."""
     stats = {"accounts": 0, "antennas": 0, "errors": 0}
+    # Pagos individuales con el mismo vencimiento son válidos; un lote de ceros
+    # con el mismo vencimiento es el portal devolviendo vacío (sync parcial).
+    ceros_en_lote: list[tuple[Account, float, datetime | None]] = []
 
     for acc_data in await client.accounts():
         number = acc_data["account_number"]
@@ -51,6 +54,7 @@ async def sync_once(client, db: Session) -> dict:
 
         old_balance = account.balance_due
         old_due = account.next_due_date
+        old_synced = account.balance_synced_at
 
         account.account_name = acc_data.get("account_name") or number
         account.client_name = client_name_for(account.account_name, alias)
@@ -88,24 +92,31 @@ async def sync_once(client, db: Session) -> dict:
                 and account.next_due_date is not None
                 and old_due.replace(tzinfo=None) == account.next_due_date.replace(tzinfo=None)
             )
-            # Un 0 con el mismo vencimiento no es un pago: es el portal devolviendo
-            # vacío. Se conserva la deuda conocida y se marca para revisar.
-            sospechoso = new_balance == 0 and (
-                bool(account.is_billing_suspended)
-                or (old_balance is not None and old_balance > 0 and same_due)
-            )
             if new_balance is None:
                 account.balance_due = old_balance
                 account.balance_error = "sin datos de saldo"
                 stats["errors"] += 1
-            elif sospechoso:
+            elif (
+                new_balance == 0
+                and bool(account.is_billing_suspended)
+                and old_balance is not None
+                and old_balance > 0
+            ):
+                # Suspendida por pago y saldo 0 es contradictorio: no se pisa.
                 account.balance_due = old_balance
-                account.balance_error = "saldo 0 sin confirmar (posible sync parcial)"
+                account.balance_error = "saldo 0 en cuenta suspendida"
                 stats["errors"] += 1
             else:
                 account.balance_due = new_balance
                 account.balance_synced_at = datetime.now(timezone.utc)
                 account.balance_error = None
+                if (
+                    new_balance == 0
+                    and old_balance is not None
+                    and old_balance > 0
+                    and same_due
+                ):
+                    ceros_en_lote.append((account, old_balance, old_synced))
         except Exception as exc:  # noqa: BLE001
             logger.warning("saldo %s falló: %s", number, exc)
             account.balance_due = old_balance
@@ -174,6 +185,18 @@ async def sync_once(client, db: Session) -> dict:
         db.commit()
 
     db.commit()  # por si la última cuenta salteó el commit (fallo de service-lines)
+
+    # Un lote grande de ceros con el mismo vencimiento es un sync parcial: se
+    # revierte a la deuda conocida y queda en Revisar. Un pago individual (1-4)
+    # se acepta.
+    if len(ceros_en_lote) >= 5:
+        for account, old_balance, old_synced in ceros_en_lote:
+            account.balance_due = old_balance
+            account.balance_synced_at = old_synced
+            account.balance_error = "saldo 0 en lote (posible sync parcial)"
+            stats["errors"] += 1
+        db.commit()
+
     return stats
 
 

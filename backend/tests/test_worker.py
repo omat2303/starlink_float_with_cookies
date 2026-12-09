@@ -204,15 +204,57 @@ class PortalNoSuspendido(FakePortal):
         return rows
 
 
-async def test_no_pisa_deuda_con_saldo_cero_y_mismo_vencimiento():
-    """Un 0 con el mismo vencimiento es un sync parcial, no un pago."""
+async def test_acepta_pago_individual_con_mismo_vencimiento():
+    """Un pago suelto puede dar 0 sin mover el vencimiento: se acepta."""
     db = make_db()
     await worker.sync_once(PortalNoSuspendido(), db)
-    stats = await worker.sync_once(PortalNoSuspendido(balance=(0.0, "USD")), db)
+    await worker.sync_once(PortalNoSuspendido(balance=(0.0, "USD")), db)
+    account = db.query(Account).one()
+    assert account.balance_due == 0.0
+    assert account.balance_error is None
+
+
+async def test_suspendida_con_saldo_cero_no_se_pisa():
+    """Suspendida por pago y saldo 0 es contradictorio: se conserva la deuda."""
+    db = make_db()
+    await worker.sync_once(FakePortal(), db)  # is_billing_suspended=True
+    await worker.sync_once(FakePortal(balance=(0.0, "USD")), db)
     account = db.query(Account).one()
     assert account.balance_due == 100.0
-    assert account.balance_error
-    assert stats["errors"] == 1
+    assert "suspendida" in (account.balance_error or "")
+
+
+class FakePortalMulti(FakePortal):
+    def __init__(self, n=6, balance=100.0):
+        super().__init__(balance=(balance, "USD"))
+        self.n = n
+
+    async def accounts(self):
+        return [
+            dict(account_number=f"ACC-{i}", account_name=f"C{i}", status="Active",
+                 currency="USD", region="VE", is_billing_suspended=False,
+                 next_due_date="2026-11-02T00:00:00Z")
+            for i in range(self.n)
+        ]
+
+    async def service_lines(self, acc):
+        return [dict(service_line_number=f"SL-{acc}", nickname=None, plan="Residencial",
+                     is_suspended=False, is_standby=False, address=None,
+                     latitude=None, longitude=None, activation_date=None,
+                     terminals=[dict(kit_number=f"KIT{acc}", active=True,
+                                     last_connected=None)])]
+
+
+async def test_revierte_lote_de_ceros_sospechosos():
+    """22 cuentas a 0 de golpe con el mismo vencimiento = sync parcial."""
+    db = make_db()
+    await worker.sync_once(FakePortalMulti(), db)
+    stats = await worker.sync_once(FakePortalMulti(balance=0.0), db)
+    assert db.query(Account).filter(Account.balance_due == 100.0).count() == 6
+    assert stats["errors"] == 6
+    assert all(
+        "lote" in (a.balance_error or "") for a in db.query(Account).all()
+    )
 
 
 async def test_actualiza_cero_cuando_el_vencimiento_avanzo():
