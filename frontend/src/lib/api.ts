@@ -99,7 +99,7 @@ client.defaults.headers.common['X-Requested-With'] = 'starpanel';
 client.interceptors.response.use(
   (response) => response,
   (error) => {
-    console.error('API Error:', error.response?.data || error.message);
+    console.error('API Error:', error.response?.data?.detail || error.message);
     return Promise.reject(error);
   }
 );

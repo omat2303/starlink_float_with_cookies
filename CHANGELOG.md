@@ -7,8 +7,18 @@ Todavía no hay una instancia desplegada: ver [docs/deployment](docs/deployment/
 
 ## [Sin publicar]
 
+### Corregido
+
+- *Sincronizar ahora* fallaba con `409 database is locked` (y en el navegador se veía como `API Error: {}`) si se pulsaba en el primer minuto y medio de vida del backend: `auto_sync_loop()` sincroniza al arrancar y no marcaba la guarda `_sync_running`, así que el botón entraba en paralelo. Ahora el loop usa la misma guarda y el botón recibe *Ya hay una sincronización en curso* sólo cuando de verdad hay una. El log del interceptor del frontend imprime el `detail` legible en vez del objeto crudo. Detalle en [docs/testing/2026-11-16-sync-guarda-compartida.md](docs/testing/2026-11-16-sync-guarda-compartida.md).
+- El sync automático no actualizaba cada 2 h cuando el primer intento fallaba: dormía 2 h *después de cualquier* intento, así que un DNS caído al despertar la máquina dejaba el panel viejo media mañana. Ahora reintenta a los 5 min. Y cada sync automático escribe `SyncState`, así que *Última sincronización* ya no muestra sólo los syncs manuales. Detalle en [docs/testing/2026-10-31-auto-sync-2h.md](docs/testing/2026-10-31-auto-sync-2h.md).
+
+### Seguridad
+
+- `follow-redirects` (dependencia transitiva de `axios` en el frontend) se sube de 1.16.1 a 1.16.2 por [GHSA-mrwp-f3q8-3g9p](https://github.com/advisories/GHSA-mrwp-f3q8-3g9p): severidad alta, descartaba `sensitiveHeaders` y podía reenviar credenciales en una redirección. Era la causa del job `Frontend` en rojo. Sólo cambia el `package-lock.json`; el `package.json` no declara `follow-redirects`.
+
 ### Cambiado
 
+- Next.js 16.4.2 → 16.4.6 (parche dentro de la misma minor: sin cambios de API). `next` sigue fijado con versión exacta para que la instalación sea reproducible.
 - El CI del backend ahora prueba Python 3.10 y 3.12: el runbook asume Ubuntu 22.04, que trae 3.10, y antes sólo se validaba 3.12.
 - El README tenía **dos** secciones de despliegue (una vieja que sólo apuntaba al runbook nativo y otra nueva al final). Ahora hay una sola, con Docker primero como camino recomendado.
 - Las opciones de la extensión ya no mencionan a un operador concreto: explican que el `INGEST_TOKEN` está en el `.env` del panel o que hay que pedírselo a quien lo desplegó. El repo es público y cualquiera puede montar su propia instancia.
@@ -17,6 +27,7 @@ Todavía no hay una instancia desplegada: ver [docs/deployment](docs/deployment/
 
 ### Añadido
 
+- El buscador del panel también encuentra por **número de cuenta** (p. ej. `ACC-DF`) y por nombre de la cuenta, además de cliente, kit, nombre propio y SL. Antes sólo miraba el cliente y las antenas, así que buscar una cuenta como `ACC-DF-16478556-42761-58` no devolvía nada.
 - Filtros por **país** y por **tipo de servicio** en el panel, en dos filas propias que se combinan con las de estado. El país sale de `region_code` (VE, UY, CO, PE, CL, AR) sin lista fija; el tipo sale del `plan` de las antenas: Residencial, Itinerante, Mixto (tiene de las dos y sigue en una sola tarjeta) y En espera / pausadas (plan `Modo de espera`). Ver [docs/testing/2026-10-30-filtros-pais-tipo.md](docs/testing/2026-10-30-filtros-pais-tipo.md).
 - Filtros **Deben** y **Al día** en el panel, separados del resto: el primero muestra los clientes con alguna cuenta con `balance_due > 0` y el segundo los que están en 0, sin tocar Todas / Suspendidas / Pausadas / Vencen <72h. En esas dos vistas la lista se ordena por fecha de pago (los del día 4 primero, los sin fecha al final), que es como se cobra. El saldo es por cuenta, no por antena: el cliente entra si **alguna** de sus cuentas debe. Ver [docs/testing/2026-10-30-filtro-deudas.md](docs/testing/2026-10-30-filtro-deudas.md).
 - Despliegue Docker/Portainer: compose con Caddy (HTTPS automático) y nginx como puerta ya auditada; volumen para los datos; variables configurables con `SESSION_DIR`; documentación en [docs/deployment/docker.md](docs/deployment/docker.md).
