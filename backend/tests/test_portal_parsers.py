@@ -44,6 +44,40 @@ def test_parse_balance_empty():
     assert p.parse_balance({"content": {"balances": []}}) is None
 
 
+def test_parse_balance_sums_all_entries():
+    payload = {"isValid": True, "content": {"balances": [
+        {"dueAmount": 10.0, "isoCurrencyCode": "USD"},
+        {"dueAmount": 5.5, "isoCurrencyCode": "USD"},
+    ]}}
+    assert p.parse_balance(payload) == (15.5, "USD")
+
+
+def test_parse_balance_empty_valid_is_zero():
+    payload = {"isValid": True, "content": {"balances": []}}
+    assert p.parse_balance(payload) == (0.0, None)
+
+
+def test_parse_balance_invalid_is_none():
+    payload = {"isValid": False, "content": {"balances": []}}
+    assert p.parse_balance(payload) is None
+
+
+def test_parse_service_lines_reads_offline_fields():
+    payload = {"content": [{
+        "serviceLineNumber": "SL-1",
+        "networkStatus": 1,
+        "subscription": {"productDescription": "Itinerante: 100 GB"},
+        "userTerminals": [{
+            "serialNumber": "KIT1", "active": True,
+            "isOffline": False, "lastDisconnected": "2026-12-01T00:00:00Z",
+        }],
+    }]}
+    line = p.parse_service_lines(payload)[0]
+    assert line["network_status"] == 1
+    assert line["terminals"][0]["is_offline"] is False
+    assert line["terminals"][0]["last_disconnected"] == "2026-12-01T00:00:00Z"
+
+
 def test_parse_usage_sums_cycles():
     out = p.parse_usage(load("usage.json"))
     assert out["cycle_gb"] == 6.0      # ciclo abierto (sin endDate)

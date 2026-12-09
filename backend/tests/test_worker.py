@@ -7,8 +7,12 @@ from models import Account, Antenna, ClientAlias
 
 
 class FakePortal:
-    def __init__(self, fail_usage=False):
+    def __init__(self, fail_usage=False, fail_lines=False, fail_balance=False,
+                 balance=(100.0, "USD")):
         self.fail_usage = fail_usage
+        self.fail_lines = fail_lines
+        self.fail_balance = fail_balance
+        self.balance_value = balance
 
     async def accounts(self):
         return [dict(account_number="ACC-1", account_name="Juan", status="Active",
@@ -16,6 +20,8 @@ class FakePortal:
                      next_due_date="2026-11-02T00:00:00Z")]
 
     async def service_lines(self, acc):
+        if self.fail_lines:
+            raise RuntimeError("service-lines caído")
         return [dict(service_line_number="SL-1", nickname="Casa", plan="Residencial",
                      is_suspended=False, is_standby=False, address="Caracas",
                      latitude=10.4, longitude=-66.9,
@@ -24,7 +30,9 @@ class FakePortal:
                                      last_connected="2026-10-13T10:00:00Z")])]
 
     async def balance(self, acc):
-        return (100.0, "USD")
+        if self.fail_balance:
+            raise RuntimeError("saldo caído")
+        return self.balance_value
 
     async def usage(self, acc, sl):
         return ({"unknown": True, "cycle_gb": None, "limit_gb": None, "total_gb": None}
@@ -145,3 +153,42 @@ async def test_activation_uses_idle_free_active_from():
     assert (ant.activation_date.year, ant.activation_date.month, ant.activation_date.day) == (
         2026, 7, 3,
     )
+
+
+async def test_balance_se_consulta_aunque_fallen_las_lineas():
+    db = make_db()
+    stats = await worker.sync_once(
+        FakePortal(fail_lines=True, balance=(60.0, "USD")), db
+    )
+    account = db.query(Account).one()
+    assert account.balance_due == 60.0
+    assert account.balance_error is None
+    assert account.balance_synced_at is not None
+    assert stats["errors"] == 1
+
+
+async def test_balance_fallido_queda_desconocido_y_con_error():
+    db = make_db()
+    stats = await worker.sync_once(FakePortal(fail_balance=True), db)
+    account = db.query(Account).one()
+    assert account.balance_due is None
+    assert account.balance_error
+    assert stats["errors"] == 1
+
+
+async def test_sync_guarda_estado_de_conexion_del_terminal():
+    db = make_db()
+
+    class PortalConConexion(FakePortal):
+        async def service_lines(self, acc):
+            lines = await super().service_lines(acc)
+            lines[0]["network_status"] = 0
+            lines[0]["terminals"][0]["is_offline"] = True
+            lines[0]["terminals"][0]["last_disconnected"] = "2026-10-13T11:00:00Z"
+            return lines
+
+    await worker.sync_once(PortalConConexion(), db)
+    ant = db.query(Antenna).one()
+    assert ant.is_offline is True
+    assert ant.network_status == 0
+    assert ant.last_disconnected is not None

@@ -6,7 +6,7 @@ sin red. ``start_sync_loop`` corre cada 2 h; un fallo de red no mata el loop.
 import asyncio
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
@@ -64,15 +64,18 @@ async def sync_once(client, db: Session) -> dict:
         except Exception as exc:  # noqa: BLE001 - una cuenta mala no debe parar el sync
             logger.warning("service-lines %s falló: %s", number, exc)
             stats["errors"] += 1
-            continue
+            lines = []
 
         try:
             balance = await client.balance(number)
+            account.balance_due = balance[0] if balance else None
+            account.balance_synced_at = datetime.now(timezone.utc)
+            account.balance_error = None
         except Exception as exc:  # noqa: BLE001
             logger.warning("saldo %s falló: %s", number, exc)
-            balance = None
+            account.balance_due = None
+            account.balance_error = str(exc)[:200]
             stats["errors"] += 1
-        account.balance_due = balance[0] if balance else None
 
         for line in lines:
             try:
@@ -126,6 +129,9 @@ async def sync_once(client, db: Session) -> dict:
                 antenna.latitude = line.get("latitude")
                 antenna.longitude = line.get("longitude")
                 antenna.last_connected = _parse_dt(terminal.get("last_connected"))
+                antenna.is_offline = terminal.get("is_offline")
+                antenna.network_status = line.get("network_status")
+                antenna.last_disconnected = _parse_dt(terminal.get("last_disconnected"))
                 stats["antennas"] += 1
 
         # Commit por cuenta: sin esto el sync mantiene el lock de SQLite minutos y
