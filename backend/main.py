@@ -129,7 +129,7 @@ class AntennaOut(BaseModel):
     custom_name: str | None = None  # nombre propio, paralelo a Starlink
     model: str
     plan: str | None
-    active: bool  # antena encendida/conectada
+    active: bool  # terminal registrada en la cuenta (no significa encendida)
     is_suspended: bool  # suscripción suspendida/pausada
     is_standby: bool | None = None  # standby/pausada
     subscription_status: int | None = None  # estado de la suscripción
@@ -143,6 +143,9 @@ class AntennaOut(BaseModel):
     latitude: float | None
     longitude: float | None
     last_connected: datetime | None
+    is_offline: bool | None = None
+    network_status: int | None = None
+    last_disconnected: datetime | None = None
 
 
 class AccountOut(BaseModel):
@@ -152,6 +155,10 @@ class AccountOut(BaseModel):
     region_code: str | None = None
     balance_due: float | None
     next_due_date: datetime | None
+    cutoff_date: datetime | None = None
+    balance_synced_at: datetime | None = None
+    balance_error: str | None = None
+    balance_stale: bool = False
     is_billing_suspended: bool
     antennas: list[AntennaOut]
 
@@ -171,8 +178,14 @@ class ClientOut(BaseModel):
     is_suspended: bool
     currencies: list[str]
     next_due_date: datetime | None
+    cutoff_date: datetime | None = None
     gestion: GestionOut
     accounts: list[AccountOut]
+
+
+class CurrencyTotal(BaseModel):
+    currency: str
+    amount: float
 
 
 class SummaryOut(BaseModel):
@@ -182,6 +195,16 @@ class SummaryOut(BaseModel):
     suspendidas: int
     por_vencer: int
     por_vencer_72h: int
+    por_cobrar: list[CurrencyTotal] = []
+    revisar: int = 0
+
+
+class BalanceRefreshOut(BaseModel):
+    account_number: str
+    balance_due: float | None
+    currency_code: str | None
+    balance_synced_at: datetime | None
+    balance_error: str | None
 
 
 class SyncStatusOut(BaseModel):
@@ -198,6 +221,21 @@ class SyncStatusOut(BaseModel):
 def _lowest_due(accounts: list[Account]) -> datetime | None:
     dates = [a.next_due_date for a in accounts if a.next_due_date is not None]
     return min(dates) if dates else None
+
+
+STALE_HOURS = 3
+
+
+def _cutoff(due: datetime | None) -> datetime | None:
+    """Fecha de corte: Starlink corta el día anterior al vencimiento."""
+    return due - timedelta(days=1) if due else None
+
+
+def _balance_is_stale(synced: datetime | None, now: datetime) -> bool:
+    """Sin timestamp (o con más de 3 h) el saldo no se puede dar por bueno."""
+    if synced is None:
+        return True
+    return (now - synced.replace(tzinfo=None)).total_seconds() > STALE_HOURS * 3600
 
 
 TRANSFERABLE_DAYS = 90
@@ -242,6 +280,9 @@ def _to_antenna_out(antenna: Antenna, now: datetime) -> AntennaOut:
         latitude=antenna.latitude,
         longitude=antenna.longitude,
         last_connected=antenna.last_connected,
+        is_offline=antenna.is_offline,
+        network_status=antenna.network_status,
+        last_disconnected=antenna.last_disconnected,
     )
 
 
@@ -253,6 +294,10 @@ def _to_account_out(account: Account, now: datetime) -> AccountOut:
         region_code=account.region_code,
         balance_due=account.balance_due,
         next_due_date=account.next_due_date,
+        cutoff_date=_cutoff(account.next_due_date),
+        balance_synced_at=account.balance_synced_at,
+        balance_error=account.balance_error,
+        balance_stale=_balance_is_stale(account.balance_synced_at, now),
         is_billing_suspended=account.is_billing_suspended,
         antennas=[
             _to_antenna_out(a, now)
@@ -305,6 +350,7 @@ def list_clients(db: Session = Depends(get_db)):
             is_suspended=any(a.is_billing_suspended for a in accounts),
             currencies=sorted({a.currency_code for a in accounts if a.currency_code}),
             next_due_date=_lowest_due(accounts),
+            cutoff_date=_cutoff(_lowest_due(accounts)),
             gestion=_gestion_out(gestiones.get(client_name)),
             accounts=[_to_account_out(a, now) for a in accounts],
         )
@@ -320,11 +366,19 @@ def summary(db: Session = Depends(get_db)):
     in_72h = now + timedelta(hours=72)
     accounts = db.query(Account).filter(Account.hidden_at.is_(None)).all()
     por_vencer_72h = 0
+    por_cobrar: dict[str, float] = {}
+    revisar = 0
     for a in accounts:
         if a.next_due_date is not None:
             d = a.next_due_date.replace(tzinfo=None)
             if d >= now and d <= in_72h:
                 por_vencer_72h += 1
+        if a.balance_due is None or a.balance_error is not None or _balance_is_stale(
+            a.balance_synced_at, now
+        ):
+            revisar += 1
+        if a.balance_due is not None and a.balance_due > 0 and a.currency_code:
+            por_cobrar[a.currency_code] = por_cobrar.get(a.currency_code, 0.0) + a.balance_due
     return SummaryOut(
         clientes=len({a.client_name for a in accounts}),
         cuentas=len(accounts),
@@ -336,6 +390,53 @@ def summary(db: Session = Depends(get_db)):
             if a.next_due_date is not None and now <= a.next_due_date.replace(tzinfo=None) <= in_a_week
         ),
         por_vencer_72h=por_vencer_72h,
+        por_cobrar=[
+            CurrencyTotal(currency=currency, amount=round(amount, 2))
+            for currency, amount in sorted(por_cobrar.items())
+        ],
+        revisar=revisar,
+    )
+
+
+@app.post("/api/v1/accounts/{account_number}/refresh-balance", response_model=BalanceRefreshOut)
+async def refresh_balance(account_number: str, db: Session = Depends(get_db)):
+    """Consulta el saldo de una sola cuenta, sin esperar el sync completo."""
+    account = db.query(Account).filter(Account.account_number == account_number).first()
+    if account is None:
+        raise HTTPException(404, "Cuenta inexistente")
+
+    cookies = session_store.load()
+    if not cookies:
+        raise HTTPException(409, "No hay sesión de Starlink guardada")
+
+    client = PortalClient(cookies)
+    try:
+        balance = await client.balance(account_number)
+    except SessionExpired:
+        raise HTTPException(409, "Sesión vencida: vuelve a traer la cookie")
+    except Exception:
+        logger.exception("saldo %s falló al verificar", account_number)
+        raise HTTPException(502, "No se pudo consultar el saldo en Starlink")
+    finally:
+        await client.aclose()
+
+    if balance is None:
+        account.balance_due = None
+        account.balance_error = "sin datos de saldo"
+    else:
+        account.balance_due = balance[0]
+        account.currency_code = balance[1] or account.currency_code
+        account.balance_error = None
+    account.balance_synced_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(account)
+
+    return BalanceRefreshOut(
+        account_number=account.account_number,
+        balance_due=account.balance_due,
+        currency_code=account.currency_code,
+        balance_synced_at=account.balance_synced_at,
+        balance_error=account.balance_error,
     )
 
 

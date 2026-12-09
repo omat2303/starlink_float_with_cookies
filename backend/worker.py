@@ -70,7 +70,7 @@ async def sync_once(client, db: Session) -> dict:
             balance = await client.balance(number)
             account.balance_due = balance[0] if balance else None
             account.balance_synced_at = datetime.now(timezone.utc)
-            account.balance_error = None
+            account.balance_error = None if balance else "sin datos de saldo"
         except Exception as exc:  # noqa: BLE001
             logger.warning("saldo %s falló: %s", number, exc)
             account.balance_due = None
