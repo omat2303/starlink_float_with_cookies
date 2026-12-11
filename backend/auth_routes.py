@@ -30,9 +30,16 @@ def parse_cookies(raw: str) -> dict[str, str]:
 
 
 def require_ingest_token(x_ingest_token: str | None = Header(default=None)) -> None:
-    """La cookie de Starlink sólo la sube la extensión (token). Sin INGEST_TOKEN (dev), abierto."""
+    """La cookie de Starlink sólo la sube la extensión (token).
+
+    Falla cerrado: sin INGEST_TOKEN configurado la ruta queda inutilizable en vez
+    de abierta. Antes, un backend arrancado sin el .env aceptaba cualquier cookie
+    y dejaba reemplazar la sesión del portal desde fuera.
+    """
     expected = os.getenv("INGEST_TOKEN")
-    if expected and not hmac.compare_digest(x_ingest_token or "", expected):
+    if not expected:
+        raise HTTPException(status_code=503, detail="INGEST_TOKEN no configurado")
+    if not hmac.compare_digest(x_ingest_token or "", expected):
         raise HTTPException(status_code=401, detail="Token de ingesta inválido")
 
 

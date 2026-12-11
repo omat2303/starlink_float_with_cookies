@@ -30,4 +30,12 @@ def startup_check() -> None:
         raise RuntimeError(
             "Faltan variables obligatorias en producción: " + ", ".join(missing)
         )
+    # Compose interpola `$` dentro del .env: un hash sin escapar llega truncado y
+    # el panel rechaza la contraseña correcta para siempre. Mejor no arrancar.
+    parts = os.getenv("PANEL_PASSWORD_HASH", "").split("$")
+    if len(parts) != 3 or parts[0] != "scrypt" or not parts[1] or not parts[2]:
+        raise RuntimeError(
+            "PANEL_PASSWORD_HASH no tiene formato scrypt$<salt>$<hash>: en el .env "
+            "de Docker cada '$' debe ir como '$$' (genera el valor con make_secrets.py)"
+        )
     logger.info("Configuración de producción validada")

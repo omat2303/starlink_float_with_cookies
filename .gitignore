@@ -11,6 +11,7 @@ frontend/.next/
 # Secretos de sesión (NUNCA al repo)
 backend/.session.enc
 backend/.session.key
+backend/.panel_epoch
 backend/.starlink_cookies.json
 spike/cookie.txt
 

@@ -13,6 +13,7 @@ import hmac
 import os
 import secrets
 import time
+from pathlib import Path
 
 from fastapi import APIRouter, Cookie, HTTPException, Response
 from pydantic import BaseModel
@@ -25,6 +26,26 @@ router = APIRouter(prefix="/api/v1/panel", tags=["panel"])
 COOKIE_NAME = "sp_session"
 SESSION_TTL = 30 * 24 * 3600  # 30 días
 _SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1, "dklen": 32}
+
+# Época de revocación: el token lleva su valor y el logout la cambia, así que
+# todos los tokens emitidos antes mueren aunque la cookie ya esté copiada. Vive
+# en SESSION_DIR (volumen /data en Docker) para sobrevivir a reinicios.
+_EPOCH_FILE = Path(os.getenv("SESSION_DIR", str(Path(__file__).resolve().parent))) / ".panel_epoch"
+
+
+def _epoch() -> str:
+    try:
+        return _EPOCH_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _revoke() -> None:
+    try:
+        _EPOCH_FILE.write_text(secrets.token_hex(8), encoding="utf-8")
+    except OSError:
+        # Sin disco escribible el logout sigue borrando la cookie del cliente.
+        pass
 
 
 def _auth_disabled() -> bool:
@@ -77,7 +98,7 @@ def _b64d(text: str) -> bytes:
 
 
 def make_token(sub: str = "og", ttl: int = SESSION_TTL) -> str:
-    payload = f"{sub}:{int(time.time()) + ttl}".encode()
+    payload = f"{sub}:{int(time.time()) + ttl}:{_epoch()}".encode()
     sig = hmac.new(_secret(), payload, hashlib.sha256).digest()
     return f"{_b64e(payload)}.{_b64e(sig)}"
 
@@ -90,8 +111,10 @@ def read_token(token: str) -> str | None:
         sig = _b64d(sig_b64)
         if not hmac.compare_digest(sig, hmac.new(_secret(), payload, hashlib.sha256).digest()):
             return None
-        sub, _, exp = payload.decode().partition(":")
+        sub, exp, epoch = payload.decode().rsplit(":", 2)
         if int(exp) < time.time():
+            return None
+        if epoch != _epoch():  # emitido antes del último logout
             return None
         return sub or None
     except (ValueError, TypeError, UnicodeDecodeError):
@@ -136,6 +159,7 @@ def panel_verify(sp_session: str | None = Cookie(default=None)):
 
 @router.post("/logout", status_code=204)
 def panel_logout(response: Response):
+    _revoke()
     response.delete_cookie(COOKIE_NAME, path="/")
 
 

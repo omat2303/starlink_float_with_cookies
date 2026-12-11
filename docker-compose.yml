@@ -43,7 +43,10 @@ services:
     ports:
       - "80:80"
       - "443:443"
-    env_file: .env
+    # Solo lo que Caddy usa: el resto de secretos del .env no entran en el borde.
+    environment:
+      DOMAIN: ${DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
     volumes:
       - ./deploy/docker/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -56,9 +59,11 @@ services:
     profiles:
       - portainer
     image: portainer/portainer-ce:latest
+    # Solo loopback: si el perfil se activa, no queda expuesto a internet.
+    # Entrar por tunel SSH: ssh -L 9443:127.0.0.1:9443 usuario@vps
     ports:
-      - "9000:9000"
-      - "9443:9443"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9443:9443"
     volumes:
       - portainer_data:/data
       - /var/run/docker.sock:/var/run/docker.sock:ro

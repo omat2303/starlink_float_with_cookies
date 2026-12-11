@@ -23,6 +23,9 @@ cp deploy/docker.env.example .env
 # 3. Editar .env: DOMAIN, ACME_EMAIL y generar los secretos
 # Generar los 3 secretos con tu contraseña:
 docker compose run --rm backend python make_secrets.py 'TU_CONTRASEÑA'
+# Copia la línea "Para el .env de Docker": lleva los $ escapados como $$ porque
+# Compose interpola los $ dentro del .env. Sin escapar, el hash llega cortado y
+# el login rechaza la contraseña correcta (el backend ahora no arranca y lo dice).
 
 # 4. Construir e iniciar
 docker compose up -d --build

@@ -11,13 +11,30 @@ def test_password_hash_roundtrip():
     assert not panel_auth.verify_password("s3creta", "basura")
 
 
-def test_token_roundtrip_tamper_and_expiry(monkeypatch):
+def test_token_roundtrip_tamper_and_expiry(monkeypatch, tmp_path):
     monkeypatch.setenv("PANEL_SESSION_SECRET", "k" * 32)
+    monkeypatch.setattr(panel_auth, "_EPOCH_FILE", tmp_path / "epoch")
     tok = panel_auth.make_token()
     assert panel_auth.read_token(tok) == "og"
     assert panel_auth.read_token(tok[:-2] + "aa") is None          # firma rota
     assert panel_auth.read_token(panel_auth.make_token(ttl=-1)) is None  # vencido
     assert panel_auth.read_token("no-es-un-token") is None
+
+
+def test_logout_revokes_copied_token(monkeypatch, tmp_path):
+    """Un token copiado deja de valer tras el logout, aunque siga en la cookie."""
+    monkeypatch.setenv("PANEL_SESSION_SECRET", "k" * 32)
+    monkeypatch.setenv("PANEL_PASSWORD_HASH", panel_auth.hash_password("s3creta"))
+    monkeypatch.setattr(panel_auth, "_EPOCH_FILE", tmp_path / "epoch")
+    client = TestClient(main.app)
+
+    r = client.post("/api/v1/panel/session", json={"password": "s3creta"})
+    copied = r.cookies.get(panel_auth.COOKIE_NAME)
+    assert panel_auth.read_token(copied) == "og"
+
+    assert client.post("/api/v1/panel/logout").status_code == 204
+    assert panel_auth.read_token(copied) is None
+    assert client.get("/api/v1/panel/verify").status_code == 401
 
 
 def test_login_sets_session_cookie(monkeypatch):

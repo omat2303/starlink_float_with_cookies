@@ -58,7 +58,8 @@ es el dominio de ejemplo, cámbialo por el tuyo.
 cd backend && APP_ENV=production python -c "import config; config.startup_check()"
 
 # 2. Arranque con secretos válidos (debe imprimir "validada")
-APP_ENV=production PANEL_SESSION_SECRET=x INGEST_TOKEN=y PANEL_PASSWORD_HASH=z \
+APP_ENV=production PANEL_SESSION_SECRET=x INGEST_TOKEN=y \
+  PANEL_PASSWORD_HASH='scrypt$c2FsdA==$aGFzaA==' \
   python -c "import config; config.startup_check()"
 
 # 3. La API no se sirve sin sesión de panel
@@ -71,8 +72,11 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://panel.ejemplo.org/api/a
 # 5. Cabeceras de seguridad presentes
 curl -sI https://panel.ejemplo.org/login | grep -Ei 'strict-transport|content-security|x-content-type|x-frame'
 
-# 6. El backend no escucha fuera de localhost
-ss -ltnp | grep 8000      # debe mostrar 127.0.0.1:8000
+# 6. Nada del stack escucha en el host
+# En Docker el backend escucha 0.0.0.0 DENTRO del contenedor y no publica puerto:
+# lo que importa es que el host no tenga 8000/3000 abiertos.
+ss -ltnp | grep -E ':(8000|3000)\b' || echo 'ok: solo 80/443 publicados'
+docker compose ps --format "{{.Service}} {{.Ports}}"   # solo caddy con 80/443
 
 # 7. Guardar la cookie a mano exige sesión de panel (va detrás de auth_request)
 curl -s -o /dev/null -w '%{http_code}\n' -X POST https://panel.ejemplo.org/api/panel/cookie \
