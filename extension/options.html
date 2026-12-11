@@ -4,13 +4,17 @@
     <meta charset="utf-8" />
     <title>StarPanel: opciones</title>
   </head>
-  <body style="font: 13px system-ui; padding: 16px; width: 420px">
+  <body style="font: 13px system-ui; padding: 16px; width: 460px">
     <h3>StarPanel</h3>
+    <p><b>URL del panel.</b> La dirección con la que abrís StarPanel, sin la ruta del final.
+      En tu equipo es <code>http://localhost:3000</code>; si el panel está en un servidor,
+      algo como <code>https://starpanel.tudominio.org</code>.</p>
+    <input id="panelUrl" size="48" placeholder="http://localhost:3000" />
     <p>Pega el <b>token de ingesta</b> de tu panel: está en el <code>.env</code> del servidor
       (variable <code>INGEST_TOKEN</code>). Si el panel lo desplegó otra persona, pídesela.</p>
     <input id="token" size="48" placeholder="token de ingesta" />
     <button id="save">Guardar</button>
-    <p id="msg" style="color: #16a34a"></p>
+    <p id="msg"></p>
     <script src="options.js"></script>
   </body>
 </html>

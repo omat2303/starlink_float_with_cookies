@@ -3,14 +3,16 @@
 // página web (el panel) no puede. Chrome 136+ las cifra con app-bound encryption,
 // así que leer el archivo Cookies del disco tampoco sirve.
 //
-// El backend exige el token de ingesta (X-Ingest-Token), que se pega una vez en
-// la página de opciones de la extensión.
-// Pon aquí el dominio donde vive tu panel (el repo trae uno de ejemplo).
-const LOGIN = 'http://localhost:8000/api/v1/auth/login';
+// El backend exige el token de ingesta (X-Ingest-Token) y la URL del panel; ambos
+// se pegan una vez en la página de opciones de la extensión (options.html).
+const DEFAULT_PANEL_URL = 'http://localhost:3000';
 
-async function ingestToken() {
-  const { ingestToken } = await chrome.storage.local.get('ingestToken');
-  return ingestToken || '';
+async function settings() {
+  const { ingestToken, panelUrl } = await chrome.storage.local.get(['ingestToken', 'panelUrl']);
+  const base = (panelUrl || DEFAULT_PANEL_URL).replace(/\/+$/, '');
+  // La ruta es siempre /api/auth/login: en un servidor la reescribe nginx y en
+  // local el proxy de Next (next.config.js), las dos hacia /api/v1/auth/login.
+  return { token: ingestToken || '', loginUrl: `${base}/api/auth/login` };
 }
 
 // getAll({domain}) devuelve también cookies de subdominios y de rutas viejas.
@@ -29,8 +31,8 @@ function newestByName(cookies) {
 }
 
 async function sendCookies() {
+  const { token, loginUrl } = await settings();
   try {
-    const token = await ingestToken();
     if (!token) {
       // Sin token el backend responde 401 igual, pero avisar antes ahorra un
       // envío inútil y dice exactamente qué hacer.
@@ -42,7 +44,7 @@ async function sendCookies() {
     }
 
     const header = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-    const res = await fetch(LOGIN, {
+    const res = await fetch(loginUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Ingest-Token': token },
       body: JSON.stringify({ cookie: header }),
@@ -51,11 +53,11 @@ async function sendCookies() {
     if (res.status === 401) {
       return { ok: false, error: 'HTTP 401: el token de ingesta no coincide (pégalo en las Opciones de la extensión)' };
     }
-    return { ok: false, error: `HTTP ${res.status}` };
+    return { ok: false, error: `HTTP ${res.status} de ${loginUrl}` };
   } catch (e) {
-    // Pasa si el backend no está corriendo o falta el permiso de host: antes se
-    // quedaba colgado sin avisar al usuario.
-    return { ok: false, error: `No se pudo conectar con ${LOGIN} (${e?.message || e})` };
+    // Pasa si el panel no está corriendo, si la URL de las Opciones está mal o si
+    // falta el permiso de host: antes se quedaba colgado sin avisar al usuario.
+    return { ok: false, error: `No se pudo conectar con ${loginUrl} (${e?.message || e})` };
   }
 }
 

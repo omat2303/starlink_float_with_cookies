@@ -75,16 +75,18 @@ Plantillas listas para copiar en `deploy/*.env.example`.
 
 ### Extensión de Chrome (una sola vez)
 
-**Descarga:** [`docs/downloads/starpanel-extension-v1.1.3.zip`](docs/downloads/starpanel-extension-v1.1.3.zip)
-(botón *Download raw* en GitHub, 3 KB; no hace falta clonar el repo). Si
+**Descarga:** [`docs/downloads/starpanel-extension-v1.1.4.zip`](docs/downloads/starpanel-extension-v1.1.4.zip)
+(botón *Download raw* en GitHub, 5 KB; no hace falta clonar el repo). Si
 prefieres la fuente, está la carpeta `extension/` en el propio repo.
 
-Antes de cargarla, pon tu dominio (el del panel) en `extension/manifest.json` y
-`extension/background.js`: el repo trae `panel.ejemplo.org` de ejemplo.
+No hay que editar ningún archivo del zip: la URL del panel se configura en las
+**Opciones** de la extensión (por defecto `http://localhost:3000`).
 
 `chrome://extensions` → activa **Modo de desarrollador** → **Cargar descomprimida**
-→ descomprime el zip y elige la carpeta `extension/` → abre sus opciones y pega
-el `INGEST_TOKEN` (en Docker sale del `.env`).
+→ descomprime el zip y elige la carpeta `extension/` → abre sus **Opciones** y pon la
+**URL del panel** (si está en un servidor, `https://` + tu dominio sin la ruta del
+final; al guardar, Chrome pide permiso para ese origen) y el `INGEST_TOKEN` (en
+Docker sale del `.env`).
 
 Sin extensión también se puede pegar la cookie a mano en el cuadro del panel
 (DevTools → Application → Cookies, los pares `nombre=valor` unidos por `;`).

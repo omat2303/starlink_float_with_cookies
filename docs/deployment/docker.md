@@ -41,15 +41,21 @@ La extensión es la única vía **automática** para traer la cookie de Starlink
 (Chrome 136+ cifra las cookies en disco, así que leer el fichero `Cookies` no
 sirve):
 
-1. Descarga [`docs/downloads/starpanel-extension-v1.1.3.zip`](../downloads/starpanel-extension-v1.1.3.zip)
+1. Descarga [`docs/downloads/starpanel-extension-v1.1.4.zip`](../downloads/starpanel-extension-v1.1.4.zip)
    y descomprime (botón *Download raw* de GitHub; no hace falta clonar el repo).
-2. Pon tu dominio (el de `DOMAIN`) en `extension/manifest.json` y
-   `extension/background.js`: el zip trae `panel.ejemplo.org` de ejemplo.
-3. `chrome://extensions` → **Modo de desarrollador** → **Cargar descomprimida**
+2. `chrome://extensions` → **Modo de desarrollador** → **Cargar descomprimida**
    → elige la carpeta `extension/`.
-4. Abre sus opciones y pega el `INGEST_TOKEN` del `.env`.
-5. Con starlink.com abierto en ese mismo Chrome, pulsa **Traer cookie y
-   sincronizar** en el panel.
+3. Abre sus **Opciones** y completa dos campos: la **URL del panel** (`https://` +
+   tu `DOMAIN`, sin la ruta del final; al guardar, Chrome pide permiso para ese
+   origen) y el `INGEST_TOKEN` del `.env`.
+4. Con starlink.com abierto en ese mismo Chrome, pulsa el **icono de la extensión**:
+   el badge verde `OK` confirma que la cookie llegó. Si sale rojo `!`, pasa el mouse
+   por encima del icono y lee el motivo.
+5. En el panel, pulsa **Sincronizar ahora**.
+
+El botón flotante *Traer cookie y sincronizar* sólo aparece en `localhost`: un
+content script no puede registrarse para un dominio que se configura después de
+instalar la extensión. En un servidor se usa el icono.
 
 ## 3) Portainer
 

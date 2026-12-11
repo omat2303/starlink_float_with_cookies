@@ -163,15 +163,18 @@ sudo systemctl restart fail2ban
 ## 7. Extensión de Chrome
 
 Si prefieres no copiar la fuente del repo, descarga el zip ya empaquetado:
-[`docs/downloads/starpanel-extension-v1.1.3.zip`](../downloads/starpanel-extension-v1.1.3.zip)
+[`docs/downloads/starpanel-extension-v1.1.4.zip`](../downloads/starpanel-extension-v1.1.4.zip)
 (botón *Download raw* en GitHub).
 
 1. Carga `extension/` como extensión sin empaquetar (`chrome://extensions` → modo desarrollador).
-2. Pon tu dominio en `extension/manifest.json` y `extension/background.js`
-   (el repo trae `panel.ejemplo.org` de ejemplo).
-3. Abre las opciones de la extensión y pega el `INGEST_TOKEN` del `.env`.
-4. En el panel (`https://panel.ejemplo.org`), pulsa **Traer cookie y sincronizar**
-   con la sesión de starlink.com abierta en el mismo perfil de Chrome.
+2. Abre las **Opciones** de la extensión y completa dos campos: la **URL del panel**
+   (`https://` + tu `DOMAIN`, sin la ruta del final; al guardar, Chrome pide permiso
+   para ese origen) y el `INGEST_TOKEN` del `.env`.
+3. Con la sesión de starlink.com abierta en ese mismo perfil de Chrome, pulsa el
+   **icono de la extensión**: badge verde `OK` = la cookie llegó; rojo `!` = pasa el
+   mouse por encima del icono y lee el motivo.
+4. En el panel, pulsa **Sincronizar ahora**. El botón flotante *Traer cookie y
+   sincronizar* sólo aparece en `localhost`.
 
 ## 8. Verificación
 
