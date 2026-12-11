@@ -70,7 +70,7 @@ export default async function PanelPage() {
     .sort((a, b) => (b.pct ?? 0) - (a.pct ?? 0))
     .slice(0, 5);
 
-  const usd = summary?.por_cobrar.find((c) => c.currency === 'USD');
+  const usd = summary?.por_cobrar?.find((c) => c.currency === 'USD');
 
   return (
     <>
