@@ -9,6 +9,7 @@ export default function SessionBar() {
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [cookie, setCookie] = useState('');
   const [busy, setBusy] = useState(false);
+  const [connBusy, setConnBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   const refreshStatus = useCallback(async () => {
@@ -57,6 +58,22 @@ export default function SessionBar() {
     }
   };
 
+  const updateConnection = async () => {
+    setConnBusy(true);
+    setMessage(null);
+    try {
+      const stats = await api.refreshConnection();
+      setMessage(
+        `Conexión: ${stats.online} en línea, ${stats.offline} apagadas, ${stats.unknown} sin dato.`
+      );
+      router.refresh();
+    } catch {
+      setMessage('No se pudo actualizar la conexión.');
+    } finally {
+      setConnBusy(false);
+    }
+  };
+
   if (status === null) return null; // API caído: la página ya avisa
 
   if (!status.has_session) {
@@ -78,15 +95,29 @@ export default function SessionBar() {
 
   return (
     <div className="flex items-center gap-3">
-      <span className="text-xs text-gray-400">
+      <span
+        className={`text-xs ${
+          status.last_sync &&
+          Date.now() - new Date(status.last_sync).getTime() < 3 * 3_600_000
+            ? 'text-gray-400'
+            : 'text-amber-400'
+        }`}
+      >
         {status.last_sync ? (
-          <>Última sincronización: {new Date(status.last_sync).toLocaleString('es-ES')}</>
+          <>
+            Última sincronización: {new Date(status.last_sync).toLocaleString('es-ES')}
+            {Date.now() - new Date(status.last_sync).getTime() >= 3 * 3_600_000 &&
+              ' · datos viejos'}
+          </>
         ) : (
           <span className="text-red-400">sin sincronizar</span>
         )}
       </span>
       <button className="btn-primary" disabled={busy} onClick={syncNow}>
         {busy ? 'Sincronizando…' : 'Sincronizar ahora'}
+      </button>
+      <button className="btn-secondary" disabled={connBusy} onClick={updateConnection}>
+        {connBusy ? 'Actualizando…' : 'Actualizar conexión'}
       </button>
       {message && <span className="text-xs text-gray-300">{message}</span>}
     </div>

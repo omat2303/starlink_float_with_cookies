@@ -24,6 +24,8 @@ class Account(Base):
     next_due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
     balance_due: Mapped[float | None] = mapped_column(Float)
+    balance_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    balance_error: Mapped[str | None] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     # Cuenta que el portal ya no devuelve (borrada o sin acceso): se oculta, no se
     # borra, para no perder nombres propios ni historial si reaparece.
@@ -43,6 +45,7 @@ class Antenna(Base):
         ForeignKey("accounts.id"), nullable=False, index=True
     )
     service_line_number: Mapped[str | None] = mapped_column(String(50))
+    user_terminal_id: Mapped[str | None] = mapped_column(String(100))
     nickname: Mapped[str | None] = mapped_column(String(200))  # apodo que trae Starlink
     custom_name: Mapped[str | None] = mapped_column(String(200))  # nombre propio (paralelo a Starlink)
     model: Mapped[str] = mapped_column(String(50), default="Desconocido", nullable=False)
@@ -60,6 +63,10 @@ class Antenna(Base):
     latitude: Mapped[float | None] = mapped_column(Float)
     longitude: Mapped[float | None] = mapped_column(Float)
     last_connected: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_offline: Mapped[bool | None] = mapped_column(Boolean, default=None)
+    network_status: Mapped[int | None] = mapped_column(Integer, default=None)
+    last_disconnected: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_telemetry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     account: Mapped["Account"] = relationship(back_populates="antennas")

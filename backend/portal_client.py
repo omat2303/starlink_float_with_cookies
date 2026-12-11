@@ -8,6 +8,9 @@ sola no basta: ``service-lines`` y el consumo responden según el token vigente
 """
 from typing import Any
 
+import time
+from datetime import datetime, timezone
+
 import httpx
 
 from portal_parsers import (
@@ -18,6 +21,7 @@ from portal_parsers import (
 )
 
 BASE_URL = "https://starlink.com"
+API_BASE = "https://api.starlink.com"
 ACCOUNT_COOKIE = "starlink.com.account_number"
 
 HEADERS = {
@@ -50,7 +54,27 @@ class PortalClient:
             timeout=timeout,
             transport=transport,
         )
+        self._base_cookies = dict(cookies)
+        self._timeout = timeout
+        self._transport = transport
         self._active_account: str | None = None
+
+    async def reset(self) -> None:
+        """Cliente limpio para la próxima cuenta.
+
+        Reusar el mismo cliente pierde el scope de la cuenta: el portal empieza a
+        devolver service-lines vacíos después de la primera. Un jar nuevo por
+        cuenta lo evita.
+        """
+        await self._client.aclose()
+        self._client = httpx.AsyncClient(
+            base_url=BASE_URL,
+            headers=HEADERS,
+            cookies=self._base_cookies,
+            timeout=self._timeout,
+            transport=self._transport,
+        )
+        self._active_account = None
 
     async def refresh(self) -> None:
         """Reemite el token de acceso.
@@ -111,6 +135,58 @@ class PortalClient:
             f"/service-line/{service_line_number}/annotated"
         )
         return parse_usage(await self._get(path, account_number))
+
+    async def telemetry(
+        self, account_number: str, minutes: int = 60
+    ) -> dict[str, datetime]:
+        """Última telemetría por ``userTerminalId`` (la señal real de encendido).
+
+        Va contra ``api.starlink.com``, que usa otro token: se autentica en
+        ``/auth-rp/auth/user`` con la misma cookie SSO y se pide la ventana.
+        """
+        cookies = {c.name: c.value for c in self._client.cookies.jar}
+        cookies[ACCOUNT_COOKIE] = account_number
+        async with httpx.AsyncClient(
+            base_url=API_BASE,
+            headers=HEADERS,
+            cookies=cookies,
+            timeout=30,
+            follow_redirects=True,
+        ) as api:
+            auth = await api.get("/auth-rp/auth/user")
+            if auth.status_code in (401, 403):
+                raise SessionExpired(auth.text[:200])
+            try:
+                account = auth.json()
+            except ValueError:
+                raise SessionExpired(f"respuesta no-JSON ({auth.status_code})")
+
+            body = {
+                "accountNumber": account.get("accountId") or account_number,
+                "filters": [
+                    {
+                        "operator": "gt",
+                        "field": "UtcTimestampNs",
+                        "value": int(time.time() * 1000) - minutes * 60_000,
+                    }
+                ],
+            }
+            resp = await api.post("/device-data/cache/v1/telemetry", json=body)
+            if resp.status_code in (401, 403):
+                raise SessionExpired(resp.text[:200])
+            payload = resp.json()
+
+        values = ((payload.get("data") or {}).get("values") or [])
+        out: dict[str, datetime] = {}
+        for row in values:
+            if not isinstance(row, list) or len(row) < 3 or row[0] != "u":
+                continue
+            device = str(row[2])
+            uid = device[2:] if device.startswith("ut") else device
+            ts = datetime.fromtimestamp(row[1] / 1e9, tz=timezone.utc)
+            if uid not in out or ts > out[uid]:
+                out[uid] = ts
+        return out
 
     async def aclose(self) -> None:
         await self._client.aclose()

@@ -28,6 +28,10 @@ export interface AntennaOut {
   latitude: number | null;
   longitude: number | null;
   last_connected: string | null;
+  is_offline: boolean | null;
+  network_status: number | null;
+  last_disconnected: string | null;
+  last_telemetry_at: string | null;
 }
 
 export interface AccountOut {
@@ -37,6 +41,10 @@ export interface AccountOut {
   region_code: string | null;
   balance_due: number | null;
   next_due_date: string | null;
+  cutoff_date: string | null;
+  balance_synced_at: string | null;
+  balance_error: string | null;
+  balance_stale: boolean;
   is_billing_suspended: boolean;
   antennas: AntennaOut[];
 }
@@ -56,6 +64,7 @@ export interface Client {
   is_suspended: boolean;
   currencies: string[];
   next_due_date: string | null;
+  cutoff_date: string | null;
   gestion: Gestion;
   accounts: AccountOut[];
 }
@@ -67,6 +76,25 @@ export interface Summary {
   suspendidas: number;
   por_vencer: number;
   por_vencer_72h?: number;
+  por_cobrar: { currency: string; amount: number }[];
+  revisar: number;
+}
+
+export interface BalanceRefresh {
+  account_number: string;
+  balance_due: number | null;
+  currency_code: string | null;
+  balance_synced_at: string | null;
+  balance_error: string | null;
+}
+
+export interface ConnectionStats {
+  accounts: number;
+  antennas: number;
+  online: number;
+  offline: number;
+  unknown: number;
+  errors: number;
 }
 
 export interface SyncStatus {
@@ -144,6 +172,22 @@ export const api = {
   renameAntenna: async (kitNumber: string, customName: string): Promise<AntennaOut> => {
     const { data } = await client.patch<AntennaOut>(`/antennas/${encodeURIComponent(kitNumber)}`, {
       custom_name: customName,
+    });
+    return data;
+  },
+
+  refreshBalance: async (accountNumber: string): Promise<BalanceRefresh> => {
+    const { data } = await client.post<BalanceRefresh>(
+      `/accounts/${encodeURIComponent(accountNumber)}/refresh-balance`,
+      null,
+      { timeout: 20000 }
+    );
+    return data;
+  },
+
+  refreshConnection: async (): Promise<ConnectionStats> => {
+    const { data } = await client.post<ConnectionStats>('/refresh-connection', null, {
+      timeout: 0,
     });
     return data;
   },

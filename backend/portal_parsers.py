@@ -57,8 +57,11 @@ def parse_service_lines(payload: Any) -> list[dict]:
         terminals = [
             {
                 "kit_number": t.get("serialNumber"),
+                "user_terminal_id": t.get("userTerminalId"),
                 "active": bool(t.get("active")),
                 "last_connected": t.get("lastConnected"),
+                "is_offline": t.get("isOffline"),
+                "last_disconnected": t.get("lastDisconnected"),
             }
             for t in (sl.get("userTerminals") or [])
         ]
@@ -71,6 +74,7 @@ def parse_service_lines(payload: Any) -> list[dict]:
                 "is_suspended": bool(sub.get("isSuspended")),
                 "is_standby": bool(sub.get("isStandby")),
                 "subscription_status": sub.get("status"),
+                "network_status": sl.get("networkStatus"),
                 "activation_date": sub.get("startDate"),
                 "region_code": address.get("regionCode"),
                 "region": address.get("region"),
@@ -83,13 +87,18 @@ def parse_service_lines(payload: Any) -> list[dict]:
     return out
 
 
-def parse_balance(payload: Any) -> tuple[float, str] | None:
+def parse_balance(payload: Any) -> tuple[float, str | None] | None:
+    if isinstance(payload, dict) and payload.get("isValid") is False:
+        return None
     content = _content(payload) or {}
     balances = content.get("balances") if isinstance(content, dict) else None
-    if not balances:
+    if balances is None:
         return None
-    first = balances[0]
-    return (first.get("dueAmount"), first.get("isoCurrencyCode"))
+    if not balances:
+        # Respuesta válida sin cargos pendientes: 0, no "sin dato".
+        return (0.0, None) if isinstance(payload, dict) and payload.get("isValid") is True else None
+    total = sum((b.get("dueAmount") or 0.0) for b in balances)
+    return (total, balances[0].get("isoCurrencyCode"))
 
 
 def _current_cycle(cycles: list[dict]) -> dict:

@@ -7,8 +7,13 @@ from models import Account, Antenna, ClientAlias
 
 
 class FakePortal:
-    def __init__(self, fail_usage=False):
+    def __init__(self, fail_usage=False, fail_lines=False, fail_balance=False,
+                 empty_lines=False, balance=(100.0, "USD")):
         self.fail_usage = fail_usage
+        self.fail_lines = fail_lines
+        self.fail_balance = fail_balance
+        self.empty_lines = empty_lines
+        self.balance_value = balance
 
     async def accounts(self):
         return [dict(account_number="ACC-1", account_name="Juan", status="Active",
@@ -16,6 +21,10 @@ class FakePortal:
                      next_due_date="2026-11-02T00:00:00Z")]
 
     async def service_lines(self, acc):
+        if self.fail_lines:
+            raise RuntimeError("service-lines caído")
+        if self.empty_lines:
+            return []
         return [dict(service_line_number="SL-1", nickname="Casa", plan="Residencial",
                      is_suspended=False, is_standby=False, address="Caracas",
                      latitude=10.4, longitude=-66.9,
@@ -24,7 +33,9 @@ class FakePortal:
                                      last_connected="2026-10-13T10:00:00Z")])]
 
     async def balance(self, acc):
-        return (100.0, "USD")
+        if self.fail_balance:
+            raise RuntimeError("saldo caído")
+        return self.balance_value
 
     async def usage(self, acc, sl):
         return ({"unknown": True, "cycle_gb": None, "limit_gb": None, "total_gb": None}
@@ -145,3 +156,130 @@ async def test_activation_uses_idle_free_active_from():
     assert (ant.activation_date.year, ant.activation_date.month, ant.activation_date.day) == (
         2026, 7, 3,
     )
+
+
+async def test_balance_se_consulta_aunque_fallen_las_lineas():
+    db = make_db()
+    stats = await worker.sync_once(
+        FakePortal(fail_lines=True, balance=(60.0, "USD")), db
+    )
+    account = db.query(Account).one()
+    assert account.balance_due == 60.0
+    assert account.balance_error is None
+    assert account.balance_synced_at is not None
+    assert stats["errors"] == 1
+
+
+async def test_balance_fallido_queda_desconocido_y_con_error():
+    db = make_db()
+    stats = await worker.sync_once(FakePortal(fail_balance=True), db)
+    account = db.query(Account).one()
+    assert account.balance_due is None
+    assert account.balance_error
+    assert stats["errors"] == 1
+
+
+async def test_sync_guarda_estado_de_conexion_del_terminal():
+    db = make_db()
+
+    class PortalConConexion(FakePortal):
+        async def service_lines(self, acc):
+            lines = await super().service_lines(acc)
+            lines[0]["network_status"] = 0
+            lines[0]["terminals"][0]["is_offline"] = True
+            lines[0]["terminals"][0]["last_disconnected"] = "2026-10-13T11:00:00Z"
+            return lines
+
+    await worker.sync_once(PortalConConexion(), db)
+    ant = db.query(Antenna).one()
+    assert ant.is_offline is True
+    assert ant.network_status == 0
+    assert ant.last_disconnected is not None
+
+
+class PortalNoSuspendido(FakePortal):
+    async def accounts(self):
+        rows = await super().accounts()
+        rows[0]["is_billing_suspended"] = False
+        return rows
+
+
+async def test_acepta_pago_individual_con_mismo_vencimiento():
+    """Un pago suelto puede dar 0 sin mover el vencimiento: se acepta."""
+    db = make_db()
+    await worker.sync_once(PortalNoSuspendido(), db)
+    await worker.sync_once(PortalNoSuspendido(balance=(0.0, "USD")), db)
+    account = db.query(Account).one()
+    assert account.balance_due == 0.0
+    assert account.balance_error is None
+
+
+async def test_suspendida_con_saldo_cero_no_se_pisa():
+    """Suspendida por pago y saldo 0 es contradictorio: se conserva la deuda."""
+    db = make_db()
+    await worker.sync_once(FakePortal(), db)  # is_billing_suspended=True
+    await worker.sync_once(FakePortal(balance=(0.0, "USD")), db)
+    account = db.query(Account).one()
+    assert account.balance_due == 100.0
+    assert "suspendida" in (account.balance_error or "")
+
+
+class FakePortalMulti(FakePortal):
+    def __init__(self, n=6, balance=100.0):
+        super().__init__(balance=(balance, "USD"))
+        self.n = n
+
+    async def accounts(self):
+        return [
+            dict(account_number=f"ACC-{i}", account_name=f"C{i}", status="Active",
+                 currency="USD", region="VE", is_billing_suspended=False,
+                 next_due_date="2026-11-02T00:00:00Z")
+            for i in range(self.n)
+        ]
+
+    async def service_lines(self, acc):
+        return [dict(service_line_number=f"SL-{acc}", nickname=None, plan="Residencial",
+                     is_suspended=False, is_standby=False, address=None,
+                     latitude=None, longitude=None, activation_date=None,
+                     terminals=[dict(kit_number=f"KIT{acc}", active=True,
+                                     last_connected=None)])]
+
+
+async def test_revierte_lote_de_ceros_sospechosos():
+    """22 cuentas a 0 de golpe con el mismo vencimiento = sync parcial."""
+    db = make_db()
+    await worker.sync_once(FakePortalMulti(), db)
+    stats = await worker.sync_once(FakePortalMulti(balance=0.0), db)
+    assert db.query(Account).filter(Account.balance_due == 100.0).count() == 6
+    assert stats["errors"] == 6
+    assert all(
+        "lote" in (a.balance_error or "") for a in db.query(Account).all()
+    )
+
+
+async def test_actualiza_cero_cuando_el_vencimiento_avanzo():
+    """Un pago real mueve el próximo vencimiento: ahí sí se acepta el 0."""
+    db = make_db()
+    await worker.sync_once(PortalNoSuspendido(), db)
+
+    class PortalPagado(PortalNoSuspendido):
+        async def accounts(self):
+            rows = await super().accounts()
+            rows[0]["next_due_date"] = "2026-12-02T00:00:00Z"
+            return rows
+
+    await worker.sync_once(PortalPagado(balance=(0.0, "USD")), db)
+    account = db.query(Account).one()
+    assert account.balance_due == 0.0
+    assert account.balance_error is None
+
+
+async def test_no_pisa_deuda_si_service_lines_vacio():
+    """La cookie sin scopear devuelve service-lines vacío: no se toca el saldo."""
+    db = make_db()
+    await worker.sync_once(FakePortal(), db)
+    stats = await worker.sync_once(FakePortal(empty_lines=True, balance=(0.0, "USD")), db)
+    account = db.query(Account).one()
+    assert account.balance_due == 100.0
+    assert "service-lines" in (account.balance_error or "")
+    assert stats["errors"] == 1

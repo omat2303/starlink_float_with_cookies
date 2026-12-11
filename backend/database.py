@@ -49,11 +49,18 @@ def ensure_schema() -> None:
     wanted = {
         "accounts": {
             "hidden_at": "DATETIME",
+            "balance_synced_at": "DATETIME",
+            "balance_error": "VARCHAR(200)",
         },
         "antennas": {
             "custom_name": "VARCHAR(200)",
             "activation_date": "DATETIME",
             "cycles_json": "VARCHAR",
+            "is_offline": "BOOLEAN",
+            "network_status": "INTEGER",
+            "last_disconnected": "DATETIME",
+            "user_terminal_id": "VARCHAR(100)",
+            "last_telemetry_at": "DATETIME",
         },
     }
     inspector = inspect(engine)
