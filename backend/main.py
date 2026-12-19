@@ -19,9 +19,11 @@ from sqlalchemy.orm import Session
 
 import session_store
 from auth_routes import router as auth_router
+from backup import backup_loop
 from config import startup_check
 from database import Base, SessionLocal, engine, ensure_schema, get_db
 from models import Account, Antenna, Gestion, SyncState
+from notify import maybe_send_weekly
 from panel_auth import router as panel_router
 from portal_client import PortalClient, SessionExpired
 from worker import refresh_connection as refresh_connection_sync, sync_once
@@ -92,15 +94,37 @@ async def auto_sync_loop() -> None:
         await asyncio.sleep(delay)
 
 
+async def weekly_report_loop() -> None:
+    """Cada 30 min intenta el resumen semanal; maybe_send_weekly decide si toca.
+
+    Poll corto (en vez de dormir 7 días) para que una caída el lunes 08:00 se
+    recupere al volver a arrancar, sin reenviar si ya salió.
+    """
+    while True:
+        db = SessionLocal()
+        try:
+            await maybe_send_weekly(db)
+        except Exception:  # noqa: BLE001 - el loop nunca debe morir
+            logger.exception("reporte semanal falló")
+        finally:
+            db.close()
+        await asyncio.sleep(1800)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     startup_check()  # en producción, falla al arrancar si falta un secreto
     Base.metadata.create_all(bind=engine)
     ensure_schema()
-    task = asyncio.create_task(auto_sync_loop())
+    tasks = [
+        asyncio.create_task(auto_sync_loop()),
+        asyncio.create_task(weekly_report_loop()),
+        asyncio.create_task(backup_loop()),
+    ]
     logger.info("StarPanel listo")
     yield
-    task.cancel()
+    for task in tasks:
+        task.cancel()
     logger.info("StarPanel detenido")
 
 

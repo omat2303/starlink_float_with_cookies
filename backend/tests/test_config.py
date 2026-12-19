@@ -40,3 +40,29 @@ def test_escapado_de_make_secrets_es_el_que_espera_compose():
     assert escapado.count("$$") == 2
     assert escapado.replace("$$", "$") == GOOD
     assert panel_auth.verify_password("s3creta", escapado) is False  # sin desescapar no vale
+
+def test_prod_wa_url_sin_key_falla(prod, monkeypatch):
+    monkeypatch.setenv("WA_URL", "http://waha:3000")
+    monkeypatch.delenv("WA_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="WA_KEY"):
+        config.startup_check()
+
+
+def test_prod_wa_url_sin_destino_falla(prod, monkeypatch):
+    monkeypatch.setenv("WA_URL", "http://waha:3000")
+    monkeypatch.setenv("WA_KEY", "k")
+    monkeypatch.delenv("WA_CHAT", raising=False)
+    monkeypatch.delenv("WA_GROUP", raising=False)
+    with pytest.raises(RuntimeError, match="WA_CHAT o WA_GROUP"):
+        config.startup_check()
+
+
+def test_prod_wa_url_vacio_solo_avisa(prod, monkeypatch):
+    monkeypatch.delenv("WA_URL", raising=False)
+    config.startup_check()
+
+
+def test_prod_report_tz_invalida_falla(prod, monkeypatch):
+    monkeypatch.setenv("REPORT_TZ", "Marte/Olimpo")
+    with pytest.raises(RuntimeError, match="REPORT_TZ"):
+        config.startup_check()

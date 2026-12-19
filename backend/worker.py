@@ -14,6 +14,7 @@ import session_store
 from database import SessionLocal
 from kit_models import kit_model
 from models import Account, Antenna, ClientAlias
+from notify import process_alerts
 from portal_client import PortalClient
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ async def sync_once(client, db: Session) -> dict:
         number = acc_data["account_number"]
         alias = db.query(ClientAlias).filter(ClientAlias.account_number == number).first()
         account = db.query(Account).filter(Account.account_number == number).first()
+        existing = account is not None
         if account is None:
             account = Account(account_number=number)
             db.add(account)
@@ -58,12 +60,20 @@ async def sync_once(client, db: Session) -> dict:
         old_balance = account.balance_due
         old_due = account.next_due_date
         old_synced = account.balance_synced_at
+        was_suspended = bool(account.is_billing_suspended)
 
         account.account_name = acc_data.get("account_name") or number
         account.client_name = client_name_for(account.account_name, alias)
         account.region_code = acc_data.get("region")
         account.currency_code = acc_data.get("currency")
         account.is_billing_suspended = bool(acc_data.get("is_billing_suspended"))
+        # Solo la transición observada False->True de una cuenta ya conocida avisa:
+        # así no se alerta de las 12 que ya estaban suspendidas al desplegar.
+        if existing:
+            if account.is_billing_suspended and not was_suspended:
+                account.suspended_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            elif not account.is_billing_suspended:
+                account.suspended_at = None
         account.next_due_date = _parse_dt(acc_data.get("next_due_date"))
         account.status = acc_data.get("status") or "active"
         db.flush()
@@ -201,6 +211,11 @@ async def sync_once(client, db: Session) -> dict:
             account.balance_error = "saldo 0 en lote (posible sync parcial)"
             stats["errors"] += 1
         db.commit()
+
+    try:
+        await process_alerts(db)
+    except Exception:  # noqa: BLE001 - WhatsApp nunca debe tumbar un sync
+        logger.exception("avisos tras el sync fallaron")
 
     return stats
 

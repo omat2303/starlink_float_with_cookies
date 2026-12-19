@@ -55,6 +55,24 @@ services:
       - nginx
     restart: unless-stopped
 
+  # WhatsApp por WAHA (motor GOWS). Sin puertos publicados: solo lo habla el
+  # backend por la red interna. El QR de vinculación sale en
+  # `docker compose logs -f waha`; el número vinculado es el de Venezuela.
+  waha:
+    image: devlikeapro/waha
+    environment:
+      WHATSAPP_DEFAULT_ENGINE: GOWS
+      WAHA_API_KEY: ${WA_KEY}
+      WHATSAPP_START_SESSION: default
+      WAHA_RESTART_ALL_SESSIONS: "True"
+      WAHA_DASHBOARD_ENABLED: "False"
+      WHATSAPP_SWAGGER_ENABLED: "False"
+    volumes:
+      - waha_data:/app/.sessions
+    expose:
+      - "3000"
+    restart: unless-stopped
+
   portainer:
     profiles:
       - portainer
@@ -73,4 +91,5 @@ volumes:
   starpanel_data:
   caddy_data:
   caddy_config:
+  waha_data:
   portainer_data:

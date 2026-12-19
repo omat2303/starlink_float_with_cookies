@@ -1,7 +1,7 @@
 """SQLAlchemy ORM models for the StarPanel fleet panel."""
 from datetime import datetime, timezone
 
-from sqlalchemy import String, Float, Boolean, DateTime, ForeignKey, Integer
+from sqlalchemy import String, Float, Boolean, DateTime, ForeignKey, Integer, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database import Base
@@ -26,6 +26,9 @@ class Account(Base):
     balance_due: Mapped[float | None] = mapped_column(Float)
     balance_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     balance_error: Mapped[str | None] = mapped_column(String(200))
+    # Cuándo se detectó la suspensión por pago (False->True en un sync). None si no
+    # está suspendida o si ya lo estaba antes de existir esta columna.
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     # Cuenta que el portal ya no devuelve (borrada o sin acceso): se oculta, no se
     # borra, para no perder nombres propios ni historial si reaparece.
@@ -109,3 +112,15 @@ class SyncState(Base):
     last_sync: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     accounts: Mapped[int] = mapped_column(default=0, nullable=False)
     antennas: Mapped[int] = mapped_column(default=0, nullable=False)
+
+
+class AlertSent(Base):
+    """Aviso ya enviado por WhatsApp: evita repetir el mismo mensaje cada 2 h."""
+
+    __tablename__ = "alert_sent"
+    __table_args__ = (UniqueConstraint("kind", "key", name="uq_alert_sent_kind_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    key: Mapped[str] = mapped_column(String(120), nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

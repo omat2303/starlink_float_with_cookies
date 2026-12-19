@@ -20,6 +20,27 @@ def auth_disabled() -> bool:
     return os.getenv("PANEL_AUTH_DISABLED", "false").lower() == "true"
 
 
+def _check_whatsapp() -> None:
+    """Misconfiguración de WA mata el arranque; WA_URL vacío solo avisa."""
+    from zoneinfo import ZoneInfo
+
+    try:
+        ZoneInfo(os.getenv("REPORT_TZ", "").strip() or "America/Santiago")
+    except Exception:
+        raise RuntimeError("REPORT_TZ no es una zona horaria válida (ej. America/Santiago)")
+
+    wa_url = os.getenv("WA_URL", "").strip()
+    if not wa_url:
+        logger.warning(
+            "WA_URL vacío: los avisos de WhatsApp solo se escriben a whatsapp-out.log"
+        )
+        return
+    if not os.getenv("WA_KEY", "").strip():
+        raise RuntimeError("WA_URL está definido pero falta WA_KEY")
+    if not os.getenv("WA_CHAT", "").strip() and not os.getenv("WA_GROUP", "").strip():
+        raise RuntimeError("WA_URL está definido pero falta WA_CHAT o WA_GROUP")
+
+
 def startup_check() -> None:
     if not is_prod():
         return
@@ -38,4 +59,5 @@ def startup_check() -> None:
             "PANEL_PASSWORD_HASH no tiene formato scrypt$<salt>$<hash>: en el .env "
             "de Docker cada '$' debe ir como '$$' (genera el valor con make_secrets.py)"
         )
+    _check_whatsapp()
     logger.info("Configuración de producción validada")

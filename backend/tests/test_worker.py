@@ -283,3 +283,36 @@ async def test_no_pisa_deuda_si_service_lines_vacio():
     assert account.balance_due == 100.0
     assert "service-lines" in (account.balance_error or "")
     assert stats["errors"] == 1
+
+async def test_suspension_transition_sets_and_clears_suspended_at(monkeypatch):
+    async def noop(db):
+        return None
+
+    monkeypatch.setattr(worker, "process_alerts", noop)
+    db = make_db()
+    # Primera vez que se ve la cuenta y ya viene suspendida: NO se marca.
+    await worker.sync_once(FakePortal(), db)
+    assert db.query(Account).one().suspended_at is None
+
+    # False -> True en una cuenta conocida: se marca.
+    await worker.sync_once(PortalNoSuspendido(), db)
+    await worker.sync_once(FakePortal(), db)
+    assert db.query(Account).one().suspended_at is not None
+
+    # Se reactiva: se limpia para que una re-suspension vuelva a avisar.
+    await worker.sync_once(PortalNoSuspendido(), db)
+    assert db.query(Account).one().suspended_at is None
+
+
+async def test_sync_calls_process_alerts_and_survives_failure(monkeypatch):
+    called = []
+
+    async def boom(db):
+        called.append(1)
+        raise RuntimeError("WAHA caido")
+
+    monkeypatch.setattr(worker, "process_alerts", boom)
+    db = make_db()
+    stats = await worker.sync_once(FakePortal(), db)
+    assert called == [1]
+    assert stats["accounts"] == 1
