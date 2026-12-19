@@ -85,10 +85,14 @@ def test_format_cutoffs_hides_untrusted_balance():
     stale = Account(account_number="A-3", client_name="Eva", currency_code="USD",
                     balance_due=10.0, balance_synced_at=now - timedelta(hours=5),
                     next_due_date=now + timedelta(hours=30))
-    text = notify.format_cutoffs([good, err, stale], now)
+    paid = Account(account_number="A-4", client_name="Sofía", currency_code="USD",
+                   balance_due=0.0, balance_synced_at=now,
+                   next_due_date=now + timedelta(hours=48))
+    text = notify.format_cutoffs([good, err, stale, paid], now)
     assert "debe USD 45.00" in text
     assert "debe USD 0.00" not in text
     assert text.count("saldo sin confirmar") == 2
+    assert "sin saldo pendiente" in text
 
 
 # --- envío y dedupe -------------------------------------------------------

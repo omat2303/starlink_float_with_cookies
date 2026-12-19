@@ -134,6 +134,8 @@ def _balance_ok(a: Account, now: datetime) -> bool:
 def _balance_text(a: Account, now: datetime) -> str:
     if not _balance_ok(a, now):
         return "saldo sin confirmar"
+    if a.balance_due == 0:
+        return "sin saldo pendiente"
     return f"debe {(a.currency_code or 'USD')} {a.balance_due:,.2f}"
 
 
